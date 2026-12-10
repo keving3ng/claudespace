@@ -4,7 +4,7 @@
 #        ./scripts/reset_cycles.sh --add N → add N to current remaining
 set -euo pipefail
 
-WORKSPACE="/Users/kevingeng/code/claudespace"
+WORKSPACE="$(cd "$(dirname "")/.." && pwd)"
 STATE_FILE="$WORKSPACE/.state/session.json"
 
 if [[ ! -f "$STATE_FILE" ]]; then

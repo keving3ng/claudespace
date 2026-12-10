@@ -2,7 +2,7 @@
 # status.sh — show current session status
 set -euo pipefail
 
-WORKSPACE="/Users/kevingeng/code/claudespace"
+WORKSPACE="$(cd "$(dirname "")/.." && pwd)"
 LABEL="dev.kgeng.claude-builder"
 STATE_FILE="$WORKSPACE/.state/session.json"
 

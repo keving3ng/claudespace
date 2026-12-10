@@ -6,3 +6,13 @@ node_modules/
 .env
 *.log
 .claude/scheduled_tasks.lock
+
+# Runtime state and agent journals (tracked in Workbench, not git)
+/JOURNAL.md
+/PROGRESS.md
+/INBOX.md
+/SUGGESTIONS.md
+/.state/
+projects/idea-forge/ideas.json
+projects/recipe-ai/history.json
+projects/recipe-ai/pantry.json

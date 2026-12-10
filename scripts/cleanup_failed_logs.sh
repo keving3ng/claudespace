@@ -3,7 +3,7 @@
 # Uses JOURNAL.md as source of truth: only cycles with a "## Cycle N" entry are considered successful.
 set -euo pipefail
 
-WORKSPACE="/Users/kevingeng/code/claudespace"
+WORKSPACE="$(cd "$(dirname "")/.." && pwd)"
 JOURNAL="$WORKSPACE/JOURNAL.md"
 LOG_DIR="$WORKSPACE/logs"
 
