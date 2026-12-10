@@ -12,7 +12,6 @@ Usage:
     python bot.py
 """
 
-import asyncio
 import json
 import os
 import re
