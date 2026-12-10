@@ -17,6 +17,7 @@ and never add new entries to the baseline in pyproject.toml):
   PLR2004  extract the literal to a named UPPER_CASE constant
   C901     split the function (max complexity 10); use early returns
   T201     use logging, not print
+  TID251   use throttle.wait() instead of time.sleep (or fix the timing issue)
   ERA001   delete commented-out code
   F*       remove unused names, define undefined ones, delete duplicates
   E501     wrap lines at 88 characters
