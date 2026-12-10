@@ -2,7 +2,7 @@
 # stop.sh — stop the running Claude build session
 set -euo pipefail
 
-WORKSPACE="/Users/kevingeng/code/claudespace"
+WORKSPACE="$(cd "$(dirname "")/.." && pwd)"
 LABEL="dev.kgeng.claude-builder"
 PLIST_DEST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 STATE_FILE="$WORKSPACE/.state/session.json"

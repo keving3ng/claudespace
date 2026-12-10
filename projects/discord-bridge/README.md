@@ -153,10 +153,10 @@ Create `~/Library/LaunchAgents/com.kevingeng.discord-bridge.plist`:
     <key>ProgramArguments</key>
     <array>
         <string>/usr/bin/python3</string>
-        <string>/Users/kevingeng/code/claudespace/projects/discord-bridge/bot.py</string>
+        <string>/path/to/claudespace/projects/discord-bridge/bot.py</string>
     </array>
     <key>WorkingDirectory</key>
-    <string>/Users/kevingeng/code/claudespace/projects/discord-bridge</string>
+    <string>/path/to/claudespace/projects/discord-bridge</string>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

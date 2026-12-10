@@ -2,10 +2,10 @@
 # run_cycle.sh — runs one autonomous build cycle, called by launchd every hour
 set -euo pipefail
 
-WORKSPACE="/Users/kevingeng/code/claudespace"
+WORKSPACE="$(cd "$(dirname "")/.." && pwd)"
 STATE_FILE="$WORKSPACE/.state/session.json"
 LOG_DIR="$WORKSPACE/logs"
-CLAUDE_BIN="/Users/kevingeng/.local/bin/claude"
+CLAUDE_BIN=""
 LABEL="dev.kgeng.claude-builder"
 PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 

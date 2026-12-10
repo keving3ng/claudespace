@@ -5,11 +5,11 @@
 #   --now        Run the first cycle immediately (default: true)
 set -euo pipefail
 
-WORKSPACE="/Users/kevingeng/code/claudespace"
+WORKSPACE="$(cd "$(dirname "")/.." && pwd)"
 LABEL="dev.kgeng.claude-builder"
 PLIST_DEST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 STATE_FILE="$WORKSPACE/.state/session.json"
-CLAUDE_BIN="/Users/kevingeng/.local/bin/claude"
+CLAUDE_BIN=""
 INTERVAL_SECONDS=3600  # 1 hour
 
 # --- Parse args ---
@@ -107,9 +107,9 @@ cat > "$PLIST_DEST" <<PLIST_EOF
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/Users/kevingeng/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <string>/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
         <key>HOME</key>
-        <string>/Users/kevingeng</string>
+        <string></string>
     </dict>
 </dict>
 </plist>
