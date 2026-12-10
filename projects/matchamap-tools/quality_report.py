@@ -16,8 +16,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from collections import Counter
-from typing import Any
 
 
 # Fields that matter for matchamap.club rendering
@@ -95,7 +93,7 @@ def report_one(path: Path, props: list[dict], verbose: bool = False) -> dict:
     if verbose:
         # Show sparse entries (useful for manual cleanup)
         print()
-        print(f"  ── Sparse entries (quality_score < 5) ──")
+        print("  ── Sparse entries (quality_score < 5) ──")
         sparse = [p for p in props if p.get("quality_score", 0) < 5]
         for cafe in sparse[:10]:
             name = cafe.get("name", "<no name>")
@@ -112,10 +110,9 @@ def compare_cities(results: dict[str, dict]) -> None:
     if len(results) < 2:
         return
     print(f"\n{'═' * 60}")
-    print(f"  CITY COMPARISON")
+    print("  CITY COMPARISON")
     print(f"{'═' * 60}")
     cities = list(results.keys())
-    fields = [f for f, _ in TRACKED_FIELDS]
     print(f"  {'Field':<18}" + "".join(f"  {c[:12]:>12}" for c in cities))
     print(f"  {'─'*18}" + "".join(f"  {'─'*12}" for _ in cities))
     for field_key, field_label in TRACKED_FIELDS:

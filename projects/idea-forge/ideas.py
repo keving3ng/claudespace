@@ -325,7 +325,7 @@ def cmd_generate(args: list[str]):
 
     print("🔭 idea-forge — scanning GitHub trends\n")
     print(f"   Stacks: {', '.join(stacks)}")
-    print(f"   Window: last 30 days\n")
+    print("   Window: last 30 days\n")
 
     trending = fetch_trending_across_stack(stacks, per_language=4)
 
@@ -403,7 +403,7 @@ def cmd_saved(args: list[str]):
         top_str = f"  top: {top[0]['name'].split('/')[-1]} ⭐{top[0]['stars']:,}" if top else ""
         print(f"  [{i}]  {ts}  stacks: {stacks:<30} {n_repos} repos{top_str}")
 
-    print(f"\nRead a session:  python ideas.py --saved --index N")
+    print("\nRead a session:  python ideas.py --saved --index N")
 
 
 def _print_saved_entry(entry: dict, idx: int):

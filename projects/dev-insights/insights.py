@@ -87,116 +87,6 @@ def _github_request(url: str) -> dict | list | None:
         return None
 
 
-def fetch_push_events_by_repo(username: str, days: int = 90) -> dict[str, dict]:
-    """
-    Fetch PushEvent data for a user, returning per-repo stats:
-    {repo_name: {commits, recent_commits (last 7d), last_push}}
-    """
-    commit_counts: dict[date, int] = defaultdict(int)
-    _fetch_raw_events(username, days, commit_counts, None)
-    return dict(commit_counts)
-
-
-def fetch_repo_stats(username: str, days: int = 90) -> dict[str, dict]:
-    """
-    Fetch per-repo commit stats from PushEvents, returning:
-      {repo_name: {"commits": N, "pushes": N, "last_push": date, "first_push": date}}
-    """
-    cutoff = date.today() - timedelta(days=days)
-    repo_stats: dict[str, dict] = defaultdict(
-        lambda: {"commits": 0, "pushes": 0, "last_push": None, "first_push": None}
-    )
-
-    for page in range(1, 4):
-        url = f"https://api.github.com/users/{username}/events?per_page=100&page={page}"
-        events = _github_request(url)
-        if not events or not isinstance(events, list):
-            break
-
-        reached_cutoff = False
-        for event in events:
-            if event.get("type") != "PushEvent":
-                continue
-            created_at = event.get("created_at", "")
-            try:
-                event_date = datetime.strptime(created_at[:10], "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if event_date < cutoff:
-                reached_cutoff = True
-                continue
-
-            repo_name = event.get("repo", {}).get("name", "unknown")
-            num_commits = len(event.get("payload", {}).get("commits", []))
-            num_commits = max(num_commits, 1)
-
-            s = repo_stats[repo_name]
-            s["commits"] += num_commits
-            s["pushes"] += 1
-            if s["last_push"] is None or event_date > s["last_push"]:
-                s["last_push"] = event_date
-            if s["first_push"] is None or event_date < s["first_push"]:
-                s["first_push"] = event_date
-
-        if reached_cutoff:
-            break
-
-    return dict(repo_stats)
-
-
-def _fetch_raw_events(
-    username: str,
-    days: int,
-    commit_counts: dict,
-    repo_stats: dict | None,
-) -> None:
-    """Shared event-fetching loop used by fetch_push_events and fetch_repo_stats."""
-    cutoff = date.today() - timedelta(days=days)
-
-    repo_stats: dict[str, dict] = defaultdict(lambda: {
-        "commits": 0,
-        "recent_commits": 0,
-        "last_push": None,
-    })
-
-    for page in range(1, 4):
-        url = f"https://api.github.com/users/{username}/events?per_page=100&page={page}"
-        events = _github_request(url)
-        if not events or not isinstance(events, list):
-            break
-
-        reached_cutoff = False
-        for event in events:
-            if event.get("type") != "PushEvent":
-                continue
-            created_at = event.get("created_at", "")
-            try:
-                event_date = datetime.strptime(created_at[:10], "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if event_date < cutoff:
-                reached_cutoff = True
-                continue
-
-            repo_name = event.get("repo", {}).get("name", "unknown")
-            # Strip owner prefix for display; keep full name as key
-            num_commits = len(event.get("payload", {}).get("commits", []))
-            num_commits = max(num_commits, 1)
-
-            repo_stats[repo_name]["commits"] += num_commits
-            if (
-                repo_stats[repo_name]["last_push"] is None
-                or event_date > repo_stats[repo_name]["last_push"]
-            ):
-                repo_stats[repo_name]["last_push"] = event_date
-
-            if event_date >= week_cutoff:
-                repo_stats[repo_name]["recent_commits"] += num_commits
-
-        if reached_cutoff:
-            break
-
-
 def _fetch_raw_events(username: str, days: int = 90) -> tuple[list, bool]:
     """
     Fetch raw PushEvent records for a user.
@@ -232,6 +122,15 @@ def _fetch_raw_events(username: str, days: int = 90) -> tuple[list, bool]:
             break
 
     return records, hit_cutoff
+
+
+def fetch_push_events(username: str, days: int = 90) -> dict[date, int]:
+    """Return {day: commit_count} for a user's pushes in the last `days` days."""
+    records, _ = _fetch_raw_events(username, days)
+    commit_counts: dict[date, int] = defaultdict(int)
+    for event_date, num_commits, _repo_name in records:
+        commit_counts[event_date] += num_commits
+    return dict(commit_counts)
 
 
 def fetch_repo_breakdown(username: str, days: int = 91) -> dict[str, dict]:
@@ -606,15 +505,15 @@ def cmd_streak(args: list[str]):
     elif yesterday_count > 0:
         print(f"   ⏳  No commits yet today (yesterday: {yesterday_count}) — keep it going!")
     else:
-        print(f"   💤  No commits today or yesterday")
+        print("   💤  No commits today or yesterday")
 
     # Encouragement
     if stats["current"] >= 7:
-        print(f"\n   🚀 Week-long streak! You're on a roll.")
+        print("\n   🚀 Week-long streak! You're on a roll.")
     elif stats["current"] >= 3:
         print(f"\n   ⚡ {stats['current']}-day streak. Don't break the chain.")
     elif stats["current"] == 0 and stats["total_days"] > 0:
-        print(f"\n   💪 Time to start a new streak.")
+        print("\n   💪 Time to start a new streak.")
 
     print()
 
@@ -806,7 +705,6 @@ COMMANDS = {
     "streak": cmd_streak,
     "repos": cmd_repos,
     "summary": cmd_summary,
-    "repos": cmd_repos,
     "help": lambda _: cmd_help(),
     "--help": lambda _: cmd_help(),
     "-h": lambda _: cmd_help(),

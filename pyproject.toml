@@ -32,19 +32,19 @@ max-complexity = 10
 # for new code; fix the code instead.
 [tool.ruff.lint.per-file-ignores]
 "projects/bot-dashboard/app.py" = ["ANN201", "BLE001", "E501"]
-"projects/dev-insights/insights.py" = ["ANN201", "B007", "BLE001", "C901", "E501", "F541", "F601", "F811", "F821", "PLR2004", "T201"]
-"projects/discord-bridge/bot.py" = ["ANN201", "E501", "F401", "T201"]
+"projects/dev-insights/insights.py" = ["ANN201", "B007", "BLE001", "C901", "E501", "PLR2004", "T201"]
+"projects/discord-bridge/bot.py" = ["ANN201", "E501", "T201"]
 "projects/discord-bridge/post.py" = ["ANN201", "BLE001", "E501", "T201"]
 "projects/idea-forge/forge.py" = ["ANN201", "BLE001", "E501", "PLR2004", "T201"]
 "projects/idea-forge/idea.py" = ["ANN201", "BLE001", "E501", "PLR2004", "T201"]
-"projects/idea-forge/idea_forge.py" = ["ANN201", "BLE001", "E501", "F541", "PLR2004", "T201"]
-"projects/idea-forge/ideas.py" = ["ANN201", "ANN202", "BLE001", "C901", "E501", "F541", "PLR2004", "T201"]
+"projects/idea-forge/idea_forge.py" = ["ANN201", "BLE001", "E501", "PLR2004", "T201"]
+"projects/idea-forge/ideas.py" = ["ANN201", "ANN202", "BLE001", "C901", "E501", "PLR2004", "T201"]
 "projects/kegbot-claude/briefing.py" = ["ANN201", "BLE001", "C901", "E501", "T201"]
-"projects/kegbot-claude/kegbot.py" = ["ANN201", "ANN202", "BLE001", "C901", "E501", "E741", "F841", "PLR2004", "T201"]
-"projects/matchamap-tools/batch_export.py" = ["ANN002", "ANN003", "ANN201", "BLE001", "E501", "F401", "T201"]
-"projects/matchamap-tools/cafe_finder.py" = ["ANN001", "ANN201", "E501", "F401", "T201"]
-"projects/matchamap-tools/quality_report.py" = ["ANN201", "E501", "F401", "F541", "F841", "PLR2004", "T201"]
-"projects/recipe-ai/recipe.py" = ["ANN201", "BLE001", "C901", "E501", "F401", "PLR2004", "T201"]
+"projects/kegbot-claude/kegbot.py" = ["ANN201", "ANN202", "BLE001", "C901", "E501", "E741", "PLR2004", "T201"]
+"projects/matchamap-tools/batch_export.py" = ["ANN002", "ANN003", "ANN201", "BLE001", "E501", "T201"]
+"projects/matchamap-tools/cafe_finder.py" = ["ANN001", "ANN201", "E501", "T201"]
+"projects/matchamap-tools/quality_report.py" = ["ANN201", "E501", "PLR2004", "T201"]
+"projects/recipe-ai/recipe.py" = ["ANN201", "BLE001", "C901", "E501", "PLR2004", "T201"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -67,3 +67,9 @@ ignore_errors = true
 [[tool.mypy.overrides]]
 module = ["discord", "discord.*", "flask", "flask.*"]
 ignore_missing_imports = true
+
+# Reason: insights.py command functions are untyped (baselined above), so the
+# smoke test must call them. Delete this override when insights.py is annotated.
+[[tool.mypy.overrides]]
+module = ["test_insights"]
+disallow_untyped_calls = false

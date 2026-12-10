@@ -143,7 +143,6 @@ def cmd_briefing(args: list[str]):
 
 def cmd_prs(args: list[str]):
     """Fetch open PRs and notable issues from Kevin's active GitHub repos."""
-    include_all = "--all" in args
     username_flag = "--username"
     username = GITHUB_USERNAME
     if username_flag in args:
