@@ -1,0 +1,69 @@
+# Conventions are enforced by ruff + mypy --strict (see scripts/lint.sh and
+# .github/workflows/ci.yml). Each rule below carries FIX GUIDANCE in a comment;
+# scripts/lint.sh prints the same guidance when a check fails.
+[project]
+name = "claudespace"
+version = "0.0.0"
+requires-python = ">=3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = [
+  "F",       # pyflakes. FIX: remove unused imports/variables, define or import undefined names, delete duplicate definitions. Never silence.
+  "E",       # pycodestyle errors. FIX: wrap lines at 88 chars (E501), rename ambiguous names like l/O/I (E741).
+  "B",       # bugbear. FIX: follow the rule text, e.g. B007 rename the unused loop variable to _name.
+  "ANN",     # annotations. FIX: add explicit parameter and return types, "-> None" if nothing is returned.
+  "BLE001",  # blind except. FIX: catch the specific exception (OSError, ValueError, urllib.error.URLError...) and surface it; never swallow.
+  "PLR2004", # magic value. FIX: extract the literal to a named UPPER_CASE constant at the top of the file.
+  "C901",    # complexity > 10. FIX: split the function into smaller single-purpose functions with early returns.
+  "T20",     # print/pprint. FIX: use logging for diagnostics. CLI output that is the product may go through a small output helper.
+  "ERA",     # commented-out code. FIX: delete it; version history keeps it.
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+# BASELINE: existing violations, listed per file so CI is green but any NEW rule
+# violation in a file not listed here (or of a rule not listed for its file)
+# fails. Cleanup tickets delete entries as they fix them. Do NOT add entries
+# for new code; fix the code instead.
+[tool.ruff.lint.per-file-ignores]
+"projects/bot-dashboard/app.py" = ["ANN201", "BLE001", "E501"]
+"projects/dev-insights/insights.py" = ["ANN201", "B007", "BLE001", "C901", "E501", "F541", "F601", "F811", "F821", "PLR2004", "T201"]
+"projects/discord-bridge/bot.py" = ["ANN201", "E501", "F401", "T201"]
+"projects/discord-bridge/post.py" = ["ANN201", "BLE001", "E501", "T201"]
+"projects/idea-forge/forge.py" = ["ANN201", "BLE001", "E501", "PLR2004", "T201"]
+"projects/idea-forge/idea.py" = ["ANN201", "BLE001", "E501", "PLR2004", "T201"]
+"projects/idea-forge/idea_forge.py" = ["ANN201", "BLE001", "E501", "F541", "PLR2004", "T201"]
+"projects/idea-forge/ideas.py" = ["ANN201", "ANN202", "BLE001", "C901", "E501", "F541", "PLR2004", "T201"]
+"projects/kegbot-claude/briefing.py" = ["ANN201", "BLE001", "C901", "E501", "T201"]
+"projects/kegbot-claude/kegbot.py" = ["ANN201", "ANN202", "BLE001", "C901", "E501", "E741", "F841", "PLR2004", "T201"]
+"projects/matchamap-tools/batch_export.py" = ["ANN002", "ANN003", "ANN201", "BLE001", "E501", "F401", "T201"]
+"projects/matchamap-tools/cafe_finder.py" = ["ANN001", "ANN201", "E501", "F401", "T201"]
+"projects/matchamap-tools/quality_report.py" = ["ANN201", "E501", "F401", "F541", "F841", "PLR2004", "T201"]
+"projects/recipe-ai/recipe.py" = ["ANN201", "BLE001", "C901", "E501", "F401", "PLR2004", "T201"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["projects"]
+explicit_package_bases = true
+
+# BASELINE: modules with existing strict errors. Remove a module from this list
+# once its annotations are fixed. New modules are NOT allowed here: fully type
+# them (explicit parameter and return types, no Any, narrow unknown values).
+[[tool.mypy.overrides]]
+module = [
+  "app", "insights", "bot", "post", "forge", "idea", "idea_forge", "ideas",
+  "briefing", "kegbot", "batch_export", "cafe_finder", "quality_report", "recipe",
+]
+ignore_errors = true
+
+# Third-party packages without type stubs. Only list a package here with a
+# reason; prefer installing its types package.
+[[tool.mypy.overrides]]
+module = ["discord", "discord.*", "flask", "flask.*"]
+ignore_missing_imports = true

@@ -106,7 +106,11 @@ fi
 
 # --- Push to GitHub ---
 log "Pushing to GitHub..."
-git push origin main >> "$CYCLE_LOG" 2>&1 && log "Pushed to GitHub." || log "WARNING: git push failed (check SSH keys / network)."
+if git push origin main >> "$CYCLE_LOG" 2>&1; then
+  log "Pushed to GitHub."
+else
+  log "WARNING: git push failed (check SSH keys / network)."
+fi
 
 # --- Discord notification ---
 DISCORD_POST="$WORKSPACE/projects/discord-bridge/post.py"
@@ -137,7 +141,11 @@ except:
 " 2>/dev/null || echo "?")
     MSG="**Cycle ${CYCLE_NUM} complete** — $(date '+%Y-%m-%d %H:%M')
 **Next:** ${NEXT_TASK}"
-    python3 "$DISCORD_POST" "$MSG" 2>/dev/null && log "Discord notification sent." || log "Discord notification skipped (webhook not configured or failed)."
+    if python3 "$DISCORD_POST" "$MSG" 2>/dev/null; then
+      log "Discord notification sent."
+    else
+      log "Discord notification skipped (webhook not configured or failed)."
+    fi
 fi
 
 # --- Auto-stop when no runs remaining ---

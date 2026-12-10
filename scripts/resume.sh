@@ -2,7 +2,6 @@
 # resume.sh — (re)load the launchd job without resetting session state (use after reboot or Load failed: 5)
 set -euo pipefail
 
-WORKSPACE="/Users/kevingeng/code/claudespace"
 LABEL="dev.kgeng.claude-builder"
 PLIST_DEST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 
