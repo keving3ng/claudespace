@@ -81,6 +81,12 @@ def index() -> ViewResult:
     return resp
 
 
+@route("/healthz")
+def healthz() -> ViewResult:
+    """Liveness for the Docker HEALTHCHECK: touches no files or subprocesses."""
+    return jsonify({"status": "ok"})
+
+
 @route("/api/debug")
 def api_debug() -> ViewResult:
     """Return workspace and paths, to verify the server reads the right place."""
