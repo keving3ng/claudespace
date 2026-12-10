@@ -1,0 +1,24 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  conventions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tools
+        run: pip install ruff mypy pytest
+      - name: ruff + mypy + shellcheck (prints fix guidance on failure)
+        run: scripts/lint.sh
+      - name: Tests
+        run: |
+          if compgen -G "projects/*/test_*.py" > /dev/null; then
+            python -m pytest projects
+          fi
