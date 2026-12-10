@@ -57,6 +57,8 @@ Then open **http://127.0.0.1:5050** in your browser.
 | POST | `/api/matchamap/quality-report` | Run quality_report.py (body: `{"paths": []}` optional) |
 | POST | `/api/matchamap/batch-export` | Run batch_export.py (body: `{"config": "cities.json"}` optional) |
 
+`n` and `max` must be integers: `n` is clamped to 1..2000, and anything else gets a 400 JSON error.
+
 ## Running with Docker (Unraid or any host)
 
 One container runs both the **Discord bridge** (if configured) and the **control panel**.

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar, cast
 
+from counts import parse_count
 from flask import Flask, jsonify, request, send_from_directory
 
 # Repo root: this file is projects/bot-dashboard/app.py
@@ -110,7 +111,9 @@ def api_status() -> ViewResult:
 @route("/api/logs")
 def api_logs() -> ViewResult:
     """Last N lines of runner.log (default 300)."""
-    n = min(int(request.args.get("n", 300)), 2000)
+    n = parse_count(request.args.get("n"), 300)
+    if n is None:
+        return jsonify({"error": "n must be an integer", "lines": []}), 400
     if not RUNNER_LOG.exists():
         return jsonify({"lines": [], "path": str(RUNNER_LOG)})
     try:
@@ -142,8 +145,10 @@ def api_journal() -> ViewResult:
         content = JOURNAL_PATH.read_text()
         max_chars = request.args.get("max")
         if max_chars:
-            n = int(max_chars)
-            content = content[-n:] if len(content) > n else content
+            n = parse_count(max_chars, len(content), maximum=len(content) or 1)
+            if n is None:
+                return jsonify({"content": "", "error": "max must be an integer"}), 400
+            content = content[-n:]
         return jsonify({"content": content})
     except READ_ERRORS as e:
         return jsonify({"content": "", "error": str(e)}), 500
@@ -288,7 +293,9 @@ def api_discord_stop() -> ViewResult:
 @route("/api/discord/logs")
 def api_discord_logs() -> ViewResult:
     """Last N lines of discord-bridge.log (default 200)."""
-    n = min(int(request.args.get("n", 200)), 2000)
+    n = parse_count(request.args.get("n"), 200)
+    if n is None:
+        return jsonify({"error": "n must be an integer", "lines": []}), 400
     if not DISCORD_LOG.exists():
         return jsonify({"lines": [], "path": str(DISCORD_LOG)})
     try:
