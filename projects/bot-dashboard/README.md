@@ -41,6 +41,7 @@ Then open **http://127.0.0.1:5050** in your browser.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/status` | Session state + `launchd_running` |
+| GET | `/healthz` | Liveness: `{"status":"ok"}`; used by the Docker HEALTHCHECK |
 | GET | `/api/debug` | Workspace paths and whether state/log files exist (for diagnostics) |
 | GET | `/api/logs?n=300` | Last N lines of runner.log |
 | GET | `/api/progress` | PROGRESS.md content |
