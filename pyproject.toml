@@ -68,8 +68,8 @@ ignore_errors = true
 module = ["discord", "discord.*", "flask", "flask.*"]
 ignore_missing_imports = true
 
-# Reason: insights.py command functions are untyped (baselined above), so the
-# smoke test must call them. Delete this override when insights.py is annotated.
+# Reason: the baselined modules above are untyped, so their tests must call them.
+# Delete an entry when its module is annotated.
 [[tool.mypy.overrides]]
-module = ["test_insights"]
+module = ["test_insights", "test_briefing", "test_kegbot", "test_recipe", "test_cafe_finder"]
 disallow_untyped_calls = false
