@@ -15,15 +15,17 @@ Usage:
 import argparse
 import json
 import sys
-import time
 import urllib.request
 import urllib.parse
 from dataclasses import dataclass
 from typing import Optional, TextIO, TypedDict
 
+import throttle
+
 
 OVERPASS_API = "https://overpass-api.de/api/interpreter"
 NOMINATIM_API = "https://nominatim.openstreetmap.org/search"
+NOMINATIM_DELAY_SECONDS = 1
 
 MATCHA_KEYWORDS = [
     "matcha", "抹茶", "MatchaMap", "tea house", "japanese cafe",
@@ -288,7 +290,7 @@ def cmd_search(args: argparse.Namespace) -> None:
         say(f"Geocoding '{args.city}'...", file=sys.stderr)
         lat, lon = geocode_city(args.city)
         say(f"  → ({lat:.4f}, {lon:.4f})", file=sys.stderr)
-        time.sleep(1)  # Nominatim rate limit courtesy
+        throttle.wait(NOMINATIM_DELAY_SECONDS)
     else:
         lat, lon = args.lat, args.lon
 
