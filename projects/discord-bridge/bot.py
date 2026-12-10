@@ -16,8 +16,10 @@ import json
 import os
 import re
 import sys
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Protocol, TextIO, TypeVar, cast
 
 import discord
 from discord.ext import tasks
@@ -30,7 +32,9 @@ load_dotenv()
 BOT_TOKEN       = os.environ["DISCORD_BOT_TOKEN"]
 CHANNEL_ID      = int(os.environ["DISCORD_CHANNEL_ID"])
 KEVIN_USER_ID   = int(os.environ["DISCORD_KEVIN_USER_ID"])
-REPO_ROOT       = Path(os.environ.get("CLAUDESPACE_ROOT", Path(__file__).parent.parent.parent))
+REPO_ROOT       = Path(
+    os.environ.get("CLAUDESPACE_ROOT", Path(__file__).parent.parent.parent)
+)
 
 INBOX_FILE      = REPO_ROOT / "INBOX.md"
 OUTBOX_FILE     = REPO_ROOT / ".state" / "discord_outbox.json"
@@ -43,7 +47,39 @@ intents = discord.Intents.default()
 intents.message_content = True  # Required to read message text
 bot = discord.Client(intents=intents)
 
+# ── Typed wrappers around discord.py's decorators ─────────────────────────────
+# discord.py isn't installed where mypy runs, so its decorators are untyped.
+# These wrappers state what they return so handlers keep their signatures.
+
+AsyncFn = Callable[..., Coroutine[object, object, None]]
+HandlerT = TypeVar("HandlerT", bound=AsyncFn)
+
+
+class RepeatingTask(Protocol):
+    """The parts of discord.ext.tasks.Loop this bot uses."""
+
+    def start(self) -> object: ...
+
+    def before_loop(self, coro: HandlerT) -> HandlerT: ...
+
+
+def event(handler: HandlerT) -> HandlerT:
+    """Register handler as a discord.py event (on_ready, on_message, ...)."""
+    return cast(HandlerT, bot.event(handler))
+
+
+def loop_every(seconds: float) -> Callable[[AsyncFn], RepeatingTask]:
+    """Turn a coroutine into a discord.py background task run every N seconds."""
+    return cast(Callable[[AsyncFn], RepeatingTask], tasks.loop(seconds=seconds))
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def say(*parts: object, file: TextIO | None = None) -> None:
+    """Write CLI output (the product of this tool) to stdout or the given stream."""
+    stream = sys.stdout if file is None else file
+    stream.write(" ".join(str(p) for p in parts) + "\n")
+
 
 def now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -72,10 +108,10 @@ def append_to_inbox(message_content: str, author: str) -> None:
         inbox += entry
 
     INBOX_FILE.write_text(inbox)
-    print(f"[inbox] wrote Q{next_q} from {author}")
+    say(f"[inbox] wrote Q{next_q} from {author}")
 
 
-def drain_outbox() -> list[dict]:
+def drain_outbox() -> list[dict[str, object]]:
     """Read and clear the outbox queue. Returns list of {content, embeds?} dicts."""
     if not OUTBOX_FILE.exists():
         return []
@@ -90,17 +126,17 @@ def drain_outbox() -> list[dict]:
 
 # ── Event handlers ────────────────────────────────────────────────────────────
 
-@bot.event
-async def on_ready():
-    print(f"[bridge] logged in as {bot.user} (id: {bot.user.id})")
-    print(f"[bridge] watching channel {CHANNEL_ID}")
-    print(f"[bridge] inbox → {INBOX_FILE}")
-    print(f"[bridge] outbox ← {OUTBOX_FILE}")
+@event
+async def on_ready() -> None:
+    say(f"[bridge] logged in as {bot.user} (id: {bot.user.id})")
+    say(f"[bridge] watching channel {CHANNEL_ID}")
+    say(f"[bridge] inbox → {INBOX_FILE}")
+    say(f"[bridge] outbox ← {OUTBOX_FILE}")
     outbox_watcher.start()
 
 
-@bot.event
-async def on_message(message: discord.Message):
+@event
+async def on_message(message: discord.Message) -> None:
     # Only listen to Kevin, only in the configured channel, not our own messages
     if message.author == bot.user:
         return
@@ -108,7 +144,8 @@ async def on_message(message: discord.Message):
         return
     if message.author.id != KEVIN_USER_ID:
         await message.channel.send(
-            f"> Only Kevin's messages are synced to Claude's inbox. (got message from {message.author.display_name})"
+            "> Only Kevin's messages are synced to Claude's inbox. "
+            f"(got message from {message.author.display_name})"
         )
         return
 
@@ -133,24 +170,24 @@ async def on_message(message: discord.Message):
 
 # ── Outbox watcher (polls every 30 seconds) ───────────────────────────────────
 
-@tasks.loop(seconds=30)
-async def outbox_watcher():
+@loop_every(seconds=30)
+async def outbox_watcher() -> None:
     messages = drain_outbox()
     if not messages:
         return
     channel = bot.get_channel(CHANNEL_ID)
     if channel is None:
-        print(f"[outbox] channel {CHANNEL_ID} not found — skipping")
+        say(f"[outbox] channel {CHANNEL_ID} not found — skipping")
         return
     for msg in messages:
         content = msg.get("content", "")
         if content:
             await channel.send(content)
-            print(f"[outbox] posted: {content[:60]}...")
+            say(f"[outbox] posted: {str(content)[:60]}...")
 
 
 @outbox_watcher.before_loop
-async def before_outbox_watcher():
+async def before_outbox_watcher() -> None:
     await bot.wait_until_ready()
 
 
@@ -158,6 +195,9 @@ async def before_outbox_watcher():
 
 if __name__ == "__main__":
     if BOT_TOKEN == "your_bot_token_here":
-        print("Error: DISCORD_BOT_TOKEN not set. Copy .env.example to .env and fill in your token.")
+        say(
+            "Error: DISCORD_BOT_TOKEN not set. "
+            "Copy .env.example to .env and fill in your token."
+        )
         sys.exit(1)
     bot.run(BOT_TOKEN)

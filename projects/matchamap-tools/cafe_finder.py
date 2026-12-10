@@ -7,7 +7,8 @@ and export results as GeoJSON or a pretty table.
 Usage:
     python cafe_finder.py search --city "Toronto" --radius 5000
     python cafe_finder.py search --lat 43.6532 --lon -79.3832 --radius 3000
-    python cafe_finder.py search --city "Toronto" --format geojson --output cafes.geojson
+    python cafe_finder.py search --city "Toronto" --format geojson \\
+        --output cafes.geojson
     python cafe_finder.py search --city "Tokyo" --limit 20 --format table
 """
 
@@ -18,7 +19,7 @@ import time
 import urllib.request
 import urllib.parse
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, TextIO, TypedDict
 
 
 OVERPASS_API = "https://overpass-api.de/api/interpreter"
@@ -41,6 +42,25 @@ QUALITY_SIGNALS = {
     "description": 2,
 }
 
+MAX_STARS = 3
+
+
+class Geometry(TypedDict):
+    type: str
+    coordinates: list[float]
+
+
+class Feature(TypedDict):
+    type: str
+    geometry: Geometry
+    properties: dict[str, str | int]
+
+
+def say(*parts: object, file: TextIO | None = None) -> None:
+    """Write CLI output (the product of this tool) to stdout or the given stream."""
+    stream = sys.stdout if file is None else file
+    stream.write(" ".join(str(p) for p in parts) + "\n")
+
 
 @dataclass
 class Cafe:
@@ -48,11 +68,11 @@ class Cafe:
     name: str
     lat: float
     lon: float
-    tags: dict
+    tags: dict[str, str]
     quality_score: int = 0
     matcha_score: int = 0
 
-    def compute_scores(self):
+    def compute_scores(self) -> None:
         # Quality: how complete is the data?
         self.quality_score = sum(
             pts for tag, pts in QUALITY_SIGNALS.items() if tag in self.tags
@@ -89,7 +109,7 @@ class Cafe:
     def hours(self) -> str:
         return self.tags.get("opening_hours", "")
 
-    def to_geojson_feature(self) -> dict:
+    def to_geojson_feature(self) -> Feature:
         return {
             "type": "Feature",
             "geometry": {
@@ -119,7 +139,9 @@ def geocode_city(city: str) -> tuple[float, float]:
         "limit": 1
     })
     url = f"{NOMINATIM_API}?{params}"
-    req = urllib.request.Request(url, headers={"User-Agent": "matchamap-tools/1.0 (kgeng.dev)"})
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "matchamap-tools/1.0 (kgeng.dev)"}
+    )
     with urllib.request.urlopen(req) as resp:
         data = json.loads(resp.read())
     if not data:
@@ -130,15 +152,16 @@ def geocode_city(city: str) -> tuple[float, float]:
 def build_overpass_query(lat: float, lon: float, radius: int) -> str:
     """Build an Overpass QL query for tea/matcha cafes near a point."""
     # Search for: cafes, tea houses, bubble tea shops, Japanese cafes
+    around = f"(around:{radius},{lat},{lon});"
     return f"""
 [out:json][timeout:25];
 (
-  node["amenity"="cafe"]["cuisine"~"japanese|matcha|tea|bubble_tea",i](around:{radius},{lat},{lon});
-  node["amenity"="cafe"]["name"~"matcha|抹茶|tea|茶|boba|bubble",i](around:{radius},{lat},{lon});
-  node["shop"="tea"]["name"~"matcha|抹茶|green tea",i](around:{radius},{lat},{lon});
-  node["cuisine"~"japanese"](around:{radius},{lat},{lon});
-  way["amenity"="cafe"]["cuisine"~"japanese|matcha|tea",i](around:{radius},{lat},{lon});
-  way["amenity"="cafe"]["name"~"matcha|抹茶|tea|茶",i](around:{radius},{lat},{lon});
+  node["amenity"="cafe"]["cuisine"~"japanese|matcha|tea|bubble_tea",i]{around}
+  node["amenity"="cafe"]["name"~"matcha|抹茶|tea|茶|boba|bubble",i]{around}
+  node["shop"="tea"]["name"~"matcha|抹茶|green tea",i]{around}
+  node["cuisine"~"japanese"]{around}
+  way["amenity"="cafe"]["cuisine"~"japanese|matcha|tea",i]{around}
+  way["amenity"="cafe"]["name"~"matcha|抹茶|tea|茶",i]{around}
 );
 out body;
 >;
@@ -153,7 +176,7 @@ def fetch_cafes(lat: float, lon: float, radius: int) -> list[Cafe]:
     req = urllib.request.Request(OVERPASS_API, data=data)
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
 
-    print(f"  Querying Overpass API (radius={radius}m)...", file=sys.stderr)
+    say(f"  Querying Overpass API (radius={radius}m)...", file=sys.stderr)
     with urllib.request.urlopen(req, timeout=30) as resp:
         result = json.loads(resp.read())
 
@@ -168,7 +191,9 @@ def fetch_cafes(lat: float, lon: float, radius: int) -> list[Cafe]:
         seen_ids.add(osm_id)
 
         tags = element.get("tags", {})
-        name = tags.get("name", tags.get("name:en", f"Unnamed Cafe #{element['id']}"))
+        name = tags.get(
+            "name", tags.get("name:en", f"Unnamed Cafe #{element['id']}")
+        )
 
         # For ways, use the center or first node
         if element["type"] == "node":
@@ -192,11 +217,11 @@ def fetch_cafes(lat: float, lon: float, radius: int) -> list[Cafe]:
     return cafes
 
 
-def print_table(cafes: list[Cafe], limit: int):
+def print_table(cafes: list[Cafe], limit: int) -> None:
     """Pretty-print cafes as a terminal table."""
     cafes = cafes[:limit]
     if not cafes:
-        print("No cafes found. Try increasing --radius or a different city.")
+        say("No cafes found. Try increasing --radius or a different city.")
         return
 
     col_widths = {
@@ -215,28 +240,34 @@ def print_table(cafes: list[Cafe], limit: int):
         f"{'Matcha':<6} "
         f"{'Quality':<7}"
     )
-    print("\n" + "=" * len(header))
-    print(header)
-    print("=" * len(header))
+    say("\n" + "=" * len(header))
+    say(header)
+    say("=" * len(header))
 
     for i, cafe in enumerate(cafes, 1):
         name = cafe.name[:col_widths["name"]]
         address = cafe.address[:col_widths["address"]]
         website = (cafe.website or "—")[:col_widths["website"]]
-        print(
+        stars = "★" * cafe.matcha_score + "☆" * (
+            MAX_STARS - min(MAX_STARS, cafe.matcha_score)
+        )
+        say(
             f"{i:<3} "
             f"{name:<{col_widths['name']}} "
             f"{address:<{col_widths['address']}} "
             f"{website:<{col_widths['website']}} "
-            f"{'★' * cafe.matcha_score + '☆' * (3 - min(3, cafe.matcha_score)):<6} "
+            f"{stars:<6} "
             f"{cafe.quality_score:<7}"
         )
 
-    print("=" * len(header))
-    print(f"  {len(cafes)} cafes shown | ★ = matcha relevance | Quality = data completeness\n")
+    say("=" * len(header))
+    say(
+        f"  {len(cafes)} cafes shown | ★ = matcha relevance"
+        " | Quality = data completeness\n"
+    )
 
 
-def export_geojson(cafes: list[Cafe], limit: int, output: Optional[str]):
+def export_geojson(cafes: list[Cafe], limit: int, output: Optional[str]) -> None:
     cafes = cafes[:limit]
     geojson = {
         "type": "FeatureCollection",
@@ -246,23 +277,23 @@ def export_geojson(cafes: list[Cafe], limit: int, output: Optional[str]):
     if output:
         with open(output, "w", encoding="utf-8") as f:
             f.write(content)
-        print(f"Saved {len(cafes)} cafes to {output}")
+        say(f"Saved {len(cafes)} cafes to {output}")
     else:
-        print(content)
+        say(content)
 
 
-def cmd_search(args):
+def cmd_search(args: argparse.Namespace) -> None:
     # Resolve location
     if args.city:
-        print(f"Geocoding '{args.city}'...", file=sys.stderr)
+        say(f"Geocoding '{args.city}'...", file=sys.stderr)
         lat, lon = geocode_city(args.city)
-        print(f"  → ({lat:.4f}, {lon:.4f})", file=sys.stderr)
+        say(f"  → ({lat:.4f}, {lon:.4f})", file=sys.stderr)
         time.sleep(1)  # Nominatim rate limit courtesy
     else:
         lat, lon = args.lat, args.lon
 
     cafes = fetch_cafes(lat, lon, args.radius)
-    print(f"  Found {len(cafes)} cafes.", file=sys.stderr)
+    say(f"  Found {len(cafes)} cafes.", file=sys.stderr)
 
     if args.format == "geojson":
         export_geojson(cafes, args.limit, args.output)
@@ -270,7 +301,7 @@ def cmd_search(args):
         print_table(cafes, args.limit)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description="matchamap-tools: Find and rank matcha cafes near you",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -283,8 +314,13 @@ def main():
     loc.add_argument("--city", help="City name to search (e.g. 'Toronto')")
     loc.add_argument("--lat", type=float, help="Latitude (use with --lon)")
     search.add_argument("--lon", type=float, help="Longitude (use with --lat)")
-    search.add_argument("--radius", type=int, default=3000, help="Search radius in meters (default: 3000)")
-    search.add_argument("--limit", type=int, default=30, help="Max results to show (default: 30)")
+    search.add_argument(
+        "--radius", type=int, default=3000,
+        help="Search radius in meters (default: 3000)",
+    )
+    search.add_argument(
+        "--limit", type=int, default=30, help="Max results to show (default: 30)"
+    )
     search.add_argument("--format", choices=["table", "geojson"], default="table")
     search.add_argument("--output", help="Output file path (for geojson format)")
 

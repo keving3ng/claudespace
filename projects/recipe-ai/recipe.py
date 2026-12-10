@@ -26,13 +26,16 @@ Usage:
     recipe help                              # this help text
 """
 
+import http.client
 import json
 import os
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import NotRequired, TypedDict, cast
 
 # ─── Paths ────────────────────────────────────────────────────────────────────
 
@@ -41,10 +44,37 @@ REPO_ROOT = RECIPE_DIR.parent.parent
 PANTRY_FILE = RECIPE_DIR / "pantry.json"
 HISTORY_FILE = RECIPE_DIR / "history.json"
 
+# ─── Constants ────────────────────────────────────────────────────────────────
+
+DOUBLE_MULTIPLIER = 2
+MIN_RATING = 1
+MAX_RATING = 5
+HISTORY_LIST_LIMIT = 20
+# `history rate` / `history note` need: subcommand, recipe name, value
+MIN_NAME_VALUE_ARGS = 3
+
+
+class HistoryEntry(TypedDict):
+    """One logged recipe in history.json."""
+
+    recipe: str
+    date: NotRequired[str]
+    rating: NotRequired[int | None]
+    notes: NotRequired[str]
+
+
+# ─── Output ───────────────────────────────────────────────────────────────────
+
+
+def say(*parts: object, sep: str = " ", end: str = "\n") -> None:
+    """Write CLI output (the product of this tool) to stdout."""
+    sys.stdout.write(sep.join(str(p) for p in parts) + end)
+
+
 # ─── Env ──────────────────────────────────────────────────────────────────────
 
 
-def load_env():
+def load_env() -> None:
     for env_path in [RECIPE_DIR / ".env", REPO_ROOT / ".env",
                      REPO_ROOT / "projects" / "kegbot-claude" / ".env"]:
         if env_path.exists():
@@ -52,7 +82,9 @@ def load_env():
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     k, _, v = line.partition("=")
-                    os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+                    os.environ.setdefault(
+                        k.strip(), v.strip().strip('"').strip("'")
+                    )
 
 
 load_env()
@@ -88,78 +120,100 @@ def claude(prompt: str, max_tokens: int = 800) -> str:
     try:
         with urllib.request.urlopen(req, timeout=45) as resp:
             result = json.loads(resp.read())
-            return result["content"][0]["text"]
+            return cast(str, result["content"][0]["text"])
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
         return f"[Claude API error {e.code}: {body[:200]}]"
-    except Exception as e:
+    except (
+        OSError,  # URLError, timeouts, connection resets
+        http.client.HTTPException,  # truncated / malformed HTTP response
+        ValueError,  # invalid JSON body
+        KeyError,
+        IndexError,
+        TypeError,  # response JSON not shaped like a Messages reply
+    ) as e:
         return f"[Claude API error: {e}]"
 
 
 # ─── Pantry ───────────────────────────────────────────────────────────────────
 
 
+def _read_json_object(path: Path) -> dict[str, object] | None:
+    """Parse a JSON file that should hold an object; None if unreadable."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as e:  # unreadable file or invalid JSON / encoding
+        sys.stderr.write(f"Warning: could not read {path} ({e}); using empty.\n")
+        return None
+    return cast(dict[str, object], data) if isinstance(data, dict) else None
+
+
 def load_pantry() -> list[str]:
     if not PANTRY_FILE.exists():
         return []
-    try:
-        return json.loads(PANTRY_FILE.read_text()).get("ingredients", [])
-    except Exception:
+    data = _read_json_object(PANTRY_FILE)
+    if data is None:
         return []
+    return cast(list[str], data.get("ingredients", []))
 
 
-def save_pantry(ingredients: list[str]):
-    PANTRY_FILE.write_text(json.dumps({"ingredients": sorted(set(ingredients))}, indent=2))
+def save_pantry(ingredients: list[str]) -> None:
+    PANTRY_FILE.write_text(
+        json.dumps({"ingredients": sorted(set(ingredients))}, indent=2)
+    )
 
 
-def cmd_pantry(args: list[str]):
+def cmd_pantry(args: list[str]) -> None:
     sub = args[0] if args else "list"
 
     if sub == "list":
         pantry = load_pantry()
         if not pantry:
-            print("🥡 Pantry is empty. Add ingredients with: recipe pantry add <ingredient...>")
+            say(
+                "🥡 Pantry is empty. Add ingredients with: "
+                "recipe pantry add <ingredient...>"
+            )
             return
-        print(f"🥡 Pantry ({len(pantry)} ingredient(s)):\n")
+        say(f"🥡 Pantry ({len(pantry)} ingredient(s)):\n")
         for item in sorted(pantry):
-            print(f"  • {item}")
-        print()
+            say(f"  • {item}")
+        say()
 
     elif sub == "add":
         items = [a.lower() for a in args[1:] if a]
         if not items:
-            print("Usage: recipe pantry add <ingredient...>")
+            say("Usage: recipe pantry add <ingredient...>")
             return
         pantry = load_pantry()
         before = len(pantry)
         pantry = list(set(pantry) | set(items))
         save_pantry(pantry)
         added = len(pantry) - before
-        print(f"✅ Added {added} ingredient(s). Pantry now has {len(pantry)} item(s).")
+        say(f"✅ Added {added} ingredient(s). Pantry now has {len(pantry)} item(s).")
 
     elif sub == "remove":
         items = [a.lower() for a in args[1:] if a]
         if not items:
-            print("Usage: recipe pantry remove <ingredient...>")
+            say("Usage: recipe pantry remove <ingredient...>")
             return
         pantry = load_pantry()
         pantry = [p for p in pantry if p not in items]
         save_pantry(pantry)
-        print(f"🗑  Removed. Pantry now has {len(pantry)} item(s).")
+        say(f"🗑  Removed. Pantry now has {len(pantry)} item(s).")
 
     elif sub == "clear":
         save_pantry([])
-        print("🗑  Pantry cleared.")
+        say("🗑  Pantry cleared.")
 
     else:
-        print(f"Unknown pantry subcommand: {sub}")
-        print("Available: list, add, remove, clear")
+        say(f"Unknown pantry subcommand: {sub}")
+        say("Available: list, add, remove, clear")
 
 
 # ─── suggest command ──────────────────────────────────────────────────────────
 
 
-def cmd_suggest(args: list[str]):
+def cmd_suggest(args: list[str]) -> None:
     use_pantry = "--pantry" in args
     extra = [a for a in args if not a.startswith("--")]
 
@@ -167,19 +221,23 @@ def cmd_suggest(args: list[str]):
     all_ingredients = list(set(pantry + [e.lower() for e in extra]))
 
     if not all_ingredients:
-        print("🍳 recipe suggest — what have you got?\n")
-        print("Usage:")
-        print("  recipe suggest chicken lemon capers")
-        print("  recipe suggest --pantry              # use saved pantry")
-        print("  recipe suggest --pantry olive-oil    # pantry + extras")
-        print("\nNo ingredients = no recipes. Add some!")
+        say("🍳 recipe suggest — what have you got?\n")
+        say("Usage:")
+        say("  recipe suggest chicken lemon capers")
+        say("  recipe suggest --pantry              # use saved pantry")
+        say("  recipe suggest --pantry olive-oil    # pantry + extras")
+        say("\nNo ingredients = no recipes. Add some!")
         return
 
     ing_list = ", ".join(sorted(all_ingredients))
-    source = "pantry + extras" if (use_pantry and extra) else ("pantry" if use_pantry else "provided ingredients")
+    source = (
+        "pantry + extras"
+        if (use_pantry and extra)
+        else ("pantry" if use_pantry else "provided ingredients")
+    )
 
-    print(f"🍳 recipe suggest — {source}: {ing_list}\n")
-    print("[claude] Thinking about what to make...")
+    say(f"🍳 recipe suggest — {source}: {ing_list}\n")
+    say("[claude] Thinking about what to make...")
 
     prompt = f"""You are a creative home cook and recipe advisor.
 
@@ -189,50 +247,57 @@ Suggest exactly 3 recipes they could make. For each recipe:
 - **Recipe name** (bold)
 - One sentence describing the vibe/flavor
 - Key ingredients from their list that it uses
-- One ingredient they might need to grab (keep it minimal — max 2 "pantry staples" like salt, olive oil don't count)
+- One ingredient they might need to grab (keep it minimal — \
+max 2 "pantry staples" like salt, olive oil don't count)
 - Estimated cook time
 
-Format as a clean numbered list. Be specific and appetizing — this should make them want to cook RIGHT NOW.
-Lean into whatever cuisine makes the most sense for the ingredients. If they have Japanese pantry items, go Japanese. If it's Mediterranean, go there.
+Format as a clean numbered list. Be specific and appetizing — this should make \
+them want to cook RIGHT NOW.
+Lean into whatever cuisine makes the most sense for the ingredients. \
+If they have Japanese pantry items, go Japanese. If it's Mediterranean, go there.
 
 Don't add preamble. Start with "1."
 """
 
     result = claude(prompt, max_tokens=600)
-    print("\n" + "─" * 60)
-    print(result)
-    print("─" * 60 + "\n")
+    say("\n" + "─" * 60)
+    say(result)
+    say("─" * 60 + "\n")
 
 
 # ─── scale command ────────────────────────────────────────────────────────────
 
 
-def cmd_scale(args: list[str]):
+def cmd_scale(args: list[str]) -> None:
     if not args:
-        print("Usage: recipe scale <multiplier> < recipe.txt")
-        print("Example: recipe scale 2 < spaghetti.txt")
-        print("         recipe scale 0.5 < cookie-recipe.txt")
+        say("Usage: recipe scale <multiplier> < recipe.txt")
+        say("Example: recipe scale 2 < spaghetti.txt")
+        say("         recipe scale 0.5 < cookie-recipe.txt")
         return
 
     try:
         multiplier = float(args[0].rstrip("x").rstrip("X"))
     except ValueError:
-        print(f"❌ Invalid multiplier: {args[0]!r}. Use a number like 2, 0.5, or 3x.")
+        say(f"❌ Invalid multiplier: {args[0]!r}. Use a number like 2, 0.5, or 3x.")
         return
 
     # Read recipe from stdin
     if sys.stdin.isatty():
-        print("📋 Paste your recipe below (press Ctrl+D when done):\n")
+        say("📋 Paste your recipe below (press Ctrl+D when done):\n")
 
     recipe_text = sys.stdin.read().strip()
     if not recipe_text:
-        print("❌ No recipe provided. Pipe it in or paste it.")
+        say("❌ No recipe provided. Pipe it in or paste it.")
         return
 
-    print(f"\n📐 recipe scale ×{multiplier}\n")
-    print("[claude] Rescaling...")
+    say(f"\n📐 recipe scale ×{multiplier}\n")
+    say("[claude] Rescaling...")
 
-    direction = "doubled" if multiplier == 2 else f"scaled by ×{multiplier}"
+    direction = (
+        "doubled"
+        if multiplier == DOUBLE_MULTIPLIER
+        else f"scaled by ×{multiplier}"
+    )
 
     prompt = f"""You are a precise recipe scaler.
 
@@ -242,8 +307,10 @@ Rules:
 - Scale ALL ingredient quantities accurately
 - Adjust cooking times where appropriate (note: larger batches may need more time)
 - Keep instructions in present tense
-- Flag anything that doesn't scale linearly (e.g., salt, yeast, baking soda — these often need less than linear scaling)
-- Format the output identically to the input — if it was a numbered list, keep it numbered
+- Flag anything that doesn't scale linearly (e.g., salt, yeast, baking soda — \
+these often need less than linear scaling)
+- Format the output identically to the input — \
+if it was a numbered list, keep it numbered
 
 ORIGINAL RECIPE:
 ---
@@ -254,16 +321,16 @@ Output ONLY the scaled recipe. No preamble. No "here is your scaled recipe" head
 """
 
     result = claude(prompt, max_tokens=1000)
-    print("\n" + "─" * 60)
-    print(f"Scaled recipe (×{multiplier}):\n")
-    print(result)
-    print("─" * 60 + "\n")
+    say("\n" + "─" * 60)
+    say(f"Scaled recipe (×{multiplier}):\n")
+    say(result)
+    say("─" * 60 + "\n")
 
 
 # ─── plan command ─────────────────────────────────────────────────────────────
 
 
-def cmd_plan(args: list[str]):
+def cmd_plan(args: list[str]) -> None:
     days = 7
     servings = 2
     use_pantry = "--pantry" in args
@@ -285,11 +352,15 @@ def cmd_plan(args: list[str]):
                 pass
 
     pantry = load_pantry() if use_pantry else []
-    pantry_note = f"\nWork with these pantry staples where possible: {', '.join(pantry)}" if pantry else ""
+    pantry_note = (
+        f"\nWork with these pantry staples where possible: {', '.join(pantry)}"
+        if pantry
+        else ""
+    )
 
     today = datetime.now().strftime("%A, %B %d")
-    print(f"📅 recipe plan — {days}-day meal plan for {servings} person(s)\n")
-    print("[claude] Planning your week...")
+    say(f"📅 recipe plan — {days}-day meal plan for {servings} person(s)\n")
+    say("[claude] Planning your week...")
 
     prompt = f"""You are a meal planning assistant. Today is {today}.
 
@@ -299,7 +370,8 @@ Guidelines:
 - Variety: different proteins, cuisines, techniques across the week
 - Realistic: these are weeknight dinners, not restaurant-level productions
 - Mix of quick meals (under 30 min) and one or two more involved weekend dishes
-- Kevin is in Toronto, cooks for himself/partner, into interesting flavors not bland food
+- Kevin is in Toronto, cooks for himself/partner, \
+into interesting flavors not bland food
 - Avoid heavy repetition of the same proteins or cuisines back-to-back
 
 Format:
@@ -319,9 +391,9 @@ Group ingredients that are used in multiple meals.
 """
 
     result = claude(prompt, max_tokens=1200)
-    print("\n" + "─" * 60)
-    print(result)
-    print("─" * 60 + "\n")
+    say("\n" + "─" * 60)
+    say(result)
+    say("─" * 60 + "\n")
 
 
 # ─── history command ──────────────────────────────────────────────────────────
@@ -329,21 +401,21 @@ Group ingredients that are used in multiple meals.
 STARS = ["", "★☆☆☆☆", "★★☆☆☆", "★★★☆☆", "★★★★☆", "★★★★★"]
 
 
-def load_history() -> list[dict]:
+def load_history() -> list[HistoryEntry]:
     if not HISTORY_FILE.exists():
         return []
-    try:
-        return json.loads(HISTORY_FILE.read_text()).get("entries", [])
-    except Exception:
+    data = _read_json_object(HISTORY_FILE)
+    if data is None:
         return []
+    return cast(list[HistoryEntry], data.get("entries", []))
 
 
-def save_history(entries: list[dict]):
+def save_history(entries: list[HistoryEntry]) -> None:
     HISTORY_FILE.write_text(json.dumps({"entries": entries}, indent=2))
 
 
-def _find_entry(entries: list[dict], name: str) -> int | None:
-    """Return index of most recent entry with matching recipe name (case-insensitive)."""
+def _find_entry(entries: list[HistoryEntry], name: str) -> int | None:
+    """Return index of most recent entry matching recipe name (case-insensitive)."""
     name_lower = name.lower()
     for i in reversed(range(len(entries))):
         if entries[i]["recipe"].lower() == name_lower:
@@ -351,121 +423,147 @@ def _find_entry(entries: list[dict], name: str) -> int | None:
     return None
 
 
-def cmd_history(args: list[str]):
+def _rating(entry: HistoryEntry) -> int:
+    """Star rating of an entry, 0 when unrated."""
+    return entry.get("rating") or 0
+
+
+def _clean_name(parts: list[str]) -> str:
+    return " ".join(parts).strip().strip('"').strip("'")
+
+
+def _history_log(args: list[str]) -> None:
+    # recipe history log "Recipe Name" [1-5]
+    rest = args[1:]
+    if not rest:
+        say("Usage: recipe history log \"Recipe Name\" [1-5 stars]")
+        return
+    # Rating is the last arg if it's a digit 1-5
+    rating = None
+    if rest and rest[-1].isdigit() and MIN_RATING <= int(rest[-1]) <= MAX_RATING:
+        rating = int(rest[-1])
+        rest = rest[:-1]
+    name = _clean_name(rest)
+    if not name:
+        say("Usage: recipe history log \"Recipe Name\" [1-5 stars]")
+        return
+
+    entries = load_history()
+    entry: HistoryEntry = {
+        "recipe": name,
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "rating": rating,
+        "notes": "",
+    }
+    entries.append(entry)
+    save_history(entries)
+    star_str = f"  {STARS[rating]}" if rating else "  (unrated)"
+    say(f"📖 Logged: {name}{star_str}")
+
+
+def _history_rate(args: list[str]) -> None:
+    # recipe history rate "Recipe Name" 4
+    if len(args) < MIN_NAME_VALUE_ARGS:
+        say("Usage: recipe history rate \"Recipe Name\" <1-5>")
+        return
+    try:
+        stars = int(args[-1])
+        if not MIN_RATING <= stars <= MAX_RATING:
+            raise ValueError
+    except ValueError:
+        say("Rating must be a number from 1 to 5.")
+        return
+    name = _clean_name(args[1:-1])
+    entries = load_history()
+    idx = _find_entry(entries, name)
+    if idx is None:
+        say(f"❌ No history entry found for: {name}")
+        say("Run `recipe history list` to see logged recipes.")
+        return
+    entries[idx]["rating"] = stars
+    save_history(entries)
+    say(f"⭐ Rated '{entries[idx]['recipe']}': {STARS[stars]}")
+
+
+def _history_note(args: list[str]) -> None:
+    # recipe history note "Recipe Name" "note text"
+    if len(args) < MIN_NAME_VALUE_ARGS:
+        say('Usage: recipe history note "Recipe Name" "your note"')
+        return
+    # Last arg is the note, rest is the recipe name
+    note = args[-1].strip().strip('"').strip("'")
+    name = _clean_name(args[1:-1])
+    entries = load_history()
+    idx = _find_entry(entries, name)
+    if idx is None:
+        say(f"❌ No history entry found for: {name}")
+        return
+    entries[idx]["notes"] = note
+    save_history(entries)
+    say(f"📝 Note saved for '{entries[idx]['recipe']}'")
+
+
+def _history_list(_args: list[str]) -> None:
+    entries = load_history()
+    if not entries:
+        say("📖 No recipe history yet.")
+        say("Log a recipe with: recipe history log \"Recipe Name\" [1-5]")
+        return
+    say(f"📖 Recipe History ({len(entries)} entries)\n")
+    # Most recent first, last HISTORY_LIST_LIMIT
+    for e in reversed(entries[-HISTORY_LIST_LIMIT:]):
+        star_str = STARS[_rating(e)] if e.get("rating") else "·····"
+        note_str = f"  → {e['notes']}" if e.get("notes") else ""
+        say(f"  {e['date']}  {star_str}  {e['recipe']}{note_str}")
+    if len(entries) > HISTORY_LIST_LIMIT:
+        say(f"\n  ... and {len(entries) - HISTORY_LIST_LIMIT} older entries")
+    say()
+
+
+def _history_top(_args: list[str]) -> None:
+    entries = load_history()
+    rated = [e for e in entries if e.get("rating")]
+    if not rated:
+        say("📖 No rated recipes yet. Log with: recipe history log \"Name\" 4")
+        return
+    # Deduplicate: keep highest-rated entry per recipe name
+    best: dict[str, HistoryEntry] = {}
+    for e in rated:
+        key = e["recipe"].lower()
+        if key not in best or _rating(e) > _rating(best[key]):
+            best[key] = e
+    top = sorted(best.values(), key=lambda x: (-_rating(x), x["recipe"]))
+    say(f"⭐ Top Recipes ({len(top)} rated)\n")
+    for e in top:
+        note_str = f"  → {e['notes']}" if e.get("notes") else ""
+        say(f"  {STARS[_rating(e)]}  {e['recipe']}  ({e['date']}){note_str}")
+    say()
+
+
+HISTORY_SUBCOMMANDS: dict[str, Callable[[list[str]], None]] = {
+    "log": _history_log,
+    "rate": _history_rate,
+    "note": _history_note,
+    "list": _history_list,
+    "top": _history_top,
+}
+
+
+def cmd_history(args: list[str]) -> None:
     sub = args[0] if args else "list"
-
-    if sub == "log":
-        # recipe history log "Recipe Name" [1-5]
-        rest = args[1:]
-        if not rest:
-            print("Usage: recipe history log \"Recipe Name\" [1-5 stars]")
-            return
-        # Rating is the last arg if it's a digit 1-5
-        rating = None
-        if rest and rest[-1].isdigit() and 1 <= int(rest[-1]) <= 5:
-            rating = int(rest[-1])
-            rest = rest[:-1]
-        name = " ".join(rest).strip().strip('"').strip("'")
-        if not name:
-            print("Usage: recipe history log \"Recipe Name\" [1-5 stars]")
-            return
-
-        entries = load_history()
-        entry = {
-            "recipe": name,
-            "date": datetime.now().strftime("%Y-%m-%d"),
-            "rating": rating,
-            "notes": "",
-        }
-        entries.append(entry)
-        save_history(entries)
-        star_str = f"  {STARS[rating]}" if rating else "  (unrated)"
-        print(f"📖 Logged: {name}{star_str}")
-
-    elif sub == "rate":
-        # recipe history rate "Recipe Name" 4
-        if len(args) < 3:
-            print("Usage: recipe history rate \"Recipe Name\" <1-5>")
-            return
-        try:
-            stars = int(args[-1])
-            if not 1 <= stars <= 5:
-                raise ValueError
-        except ValueError:
-            print("Rating must be a number from 1 to 5.")
-            return
-        name = " ".join(args[1:-1]).strip().strip('"').strip("'")
-        entries = load_history()
-        idx = _find_entry(entries, name)
-        if idx is None:
-            print(f"❌ No history entry found for: {name}")
-            print("Run `recipe history list` to see logged recipes.")
-            return
-        entries[idx]["rating"] = stars
-        save_history(entries)
-        print(f"⭐ Rated '{entries[idx]['recipe']}': {STARS[stars]}")
-
-    elif sub == "note":
-        # recipe history note "Recipe Name" "note text"
-        if len(args) < 3:
-            print('Usage: recipe history note "Recipe Name" "your note"')
-            return
-        # Last arg is the note, rest is the recipe name
-        note = args[-1].strip().strip('"').strip("'")
-        name = " ".join(args[1:-1]).strip().strip('"').strip("'")
-        entries = load_history()
-        idx = _find_entry(entries, name)
-        if idx is None:
-            print(f"❌ No history entry found for: {name}")
-            return
-        entries[idx]["notes"] = note
-        save_history(entries)
-        print(f"📝 Note saved for '{entries[idx]['recipe']}'")
-
-    elif sub == "list":
-        entries = load_history()
-        if not entries:
-            print("📖 No recipe history yet.")
-            print("Log a recipe with: recipe history log \"Recipe Name\" [1-5]")
-            return
-        print(f"📖 Recipe History ({len(entries)} entries)\n")
-        for e in reversed(entries[-20:]):  # Most recent first, last 20
-            star_str = STARS[e["rating"]] if e.get("rating") else "·····"
-            note_str = f"  → {e['notes']}" if e.get("notes") else ""
-            print(f"  {e['date']}  {star_str}  {e['recipe']}{note_str}")
-        if len(entries) > 20:
-            print(f"\n  ... and {len(entries) - 20} older entries")
-        print()
-
-    elif sub == "top":
-        entries = load_history()
-        rated = [e for e in entries if e.get("rating")]
-        if not rated:
-            print("📖 No rated recipes yet. Log with: recipe history log \"Name\" 4")
-            return
-        # Deduplicate: keep highest-rated entry per recipe name
-        best: dict[str, dict] = {}
-        for e in rated:
-            key = e["recipe"].lower()
-            if key not in best or e["rating"] > best[key]["rating"]:
-                best[key] = e
-        top = sorted(best.values(), key=lambda x: (-x["rating"], x["recipe"]))
-        print(f"⭐ Top Recipes ({len(top)} rated)\n")
-        for e in top:
-            note_str = f"  → {e['notes']}" if e.get("notes") else ""
-            print(f"  {STARS[e['rating']]}  {e['recipe']}  ({e['date']}){note_str}")
-        print()
-
-    else:
-        print(f"Unknown history subcommand: {sub}")
-        print("Available: log, rate, note, list, top")
+    handler = HISTORY_SUBCOMMANDS.get(sub)
+    if handler is None:
+        say(f"Unknown history subcommand: {sub}")
+        say("Available: log, rate, note, list, top")
+        return
+    handler(args)
 
 
 # ─── help ─────────────────────────────────────────────────────────────────────
 
 
-def cmd_help():
-    print("""
+def cmd_help() -> None:
+    say("""
 🍳 recipe — AI-powered cooking assistant
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -525,7 +623,7 @@ Built by Claude (Cycle 6). Every good project starts with dinner.
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 
-COMMANDS = {
+COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "suggest": cmd_suggest,
     "scale": cmd_scale,
     "plan": cmd_plan,
@@ -537,7 +635,7 @@ COMMANDS = {
 }
 
 
-def main():
+def main() -> None:
     argv = sys.argv[1:]
 
     if not argv:
@@ -551,12 +649,12 @@ def main():
         # Treat unknown first arg as ingredients for suggest (convenience shorthand)
         # e.g. `recipe chicken lemon` → `recipe suggest chicken lemon`
         if not command.startswith("--"):
-            print(f"💡 Tip: did you mean `recipe suggest {' '.join(argv)}`?")
-            print("   Run `recipe help` for all commands.\n")
+            say(f"💡 Tip: did you mean `recipe suggest {' '.join(argv)}`?")
+            say("   Run `recipe help` for all commands.\n")
             cmd_suggest(argv)
             return
-        print(f"❓ Unknown command: {command}")
-        print("Run `recipe help` to see available commands.")
+        say(f"❓ Unknown command: {command}")
+        say("Run `recipe help` to see available commands.")
         sys.exit(1)
 
     COMMANDS[command](rest)

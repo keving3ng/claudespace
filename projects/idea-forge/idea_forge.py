@@ -12,7 +12,8 @@ Zero new dependencies. Needs ANTHROPIC_API_KEY for `suggest` and `spark`.
 Usage:
     idea-forge trending                   # show raw trending repos (no Claude)
     idea-forge trending --lang py         # filter: py, ts, go, java
-    idea-forge suggest                    # Claude-generated project ideas (alias: forge)
+    idea-forge suggest                    # Claude-generated project ideas
+                                          #   (alias: forge)
     idea-forge suggest --lang ts          # ideas focused on one stack
     idea-forge suggest --count 3          # how many ideas (default: 5)
     idea-forge suggest --days 7           # only repos created in the last 7 days
@@ -24,13 +25,17 @@ Usage:
     idea-forge help
 """
 
+import http.client
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TextIO, TypedDict, cast
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -38,14 +43,18 @@ FORGE_DIR = Path(__file__).parent
 REPO_ROOT = FORGE_DIR.parent.parent
 IDEAS_FILE = FORGE_DIR / "ideas.json"
 
-KEVIN_CONTEXT = """
-Kevin Geng is a full-stack software engineer (React, TypeScript, Python, Java/Spring Boot).
-He is building matchamap.club — a curated matcha cafe map app.
-He likes: cooking, Discord bots, personal automation, maps/place data, AI tools, terminal CLIs.
-He runs a personal assistant called kegbot. He has a cookbook repo.
-He's into pragmatic tools that are delightful and immediately useful — not overengineered.
-Weekend project sweet spot: something shippable in 1-3 focused sessions.
-"""
+KEVIN_CONTEXT = (
+    "\n"
+    "Kevin Geng is a full-stack software engineer "
+    "(React, TypeScript, Python, Java/Spring Boot).\n"
+    "He is building matchamap.club — a curated matcha cafe map app.\n"
+    "He likes: cooking, Discord bots, personal automation, maps/place data, "
+    "AI tools, terminal CLIs.\n"
+    "He runs a personal assistant called kegbot. He has a cookbook repo.\n"
+    "He's into pragmatic tools that are delightful and immediately useful "
+    "— not overengineered.\n"
+    "Weekend project sweet spot: something shippable in 1-3 focused sessions.\n"
+)
 
 LANG_MAP = {
     "py": "Python",
@@ -63,11 +72,42 @@ DEFAULT_DAYS = 30
 STATUS_ICONS = {"backlog": "○", "in-progress": "◑", "done": "●", "dropped": "×"}
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-opus-4-6"
+HTTP_UNPROCESSABLE = 422  # GitHub's response to a bad search query
+
+
+class Repo(TypedDict, total=False):
+    """The subset of a GitHub search result item that idea-forge reads."""
+
+    full_name: str
+    description: str | None
+    stargazers_count: int
+    language: str | None
+    html_url: str
+    topics: list[str]
+
+
+class Idea(TypedDict, total=False):
+    """One saved idea in ideas.json."""
+
+    id: int
+    title: str
+    note: str
+    status: str
+    saved_at: str
+    done_at: str
+
+
+def say(
+    *parts: object, sep: str = " ", end: str = "\n", file: TextIO | None = None
+) -> None:
+    """Write CLI output (the product of this tool) to stdout or the given stream."""
+    stream = sys.stdout if file is None else file
+    stream.write(sep.join(str(p) for p in parts) + end)
 
 # ─── Env loading ──────────────────────────────────────────────────────────────
 
 
-def load_env():
+def load_env() -> None:
     for env_path in [
         Path(__file__).parent / ".env",
         REPO_ROOT / ".env",
@@ -89,7 +129,7 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 # ─── GitHub API ───────────────────────────────────────────────────────────────
 
 
-def _github_request(url: str) -> dict | list | None:
+def _github_request(url: str) -> object:
     headers = {
         "Accept": "application/vnd.github.v3+json",
         "User-Agent": "idea-forge/1.0",
@@ -100,34 +140,35 @@ def _github_request(url: str) -> dict | list | None:
     req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read())
+            return cast(object, json.loads(resp.read()))
     except urllib.error.HTTPError as e:
-        if e.code == 422:
+        if e.code == HTTP_UNPROCESSABLE:
             return None  # bad query, skip gracefully
         body = e.read().decode("utf-8", errors="replace")
-        print(f"⚠️  GitHub API error {e.code}: {body[:200]}", file=sys.stderr)
+        say(f"⚠️  GitHub API error {e.code}: {body[:200]}", file=sys.stderr)
         return None
-    except Exception as e:
-        print(f"⚠️  Request failed: {e}", file=sys.stderr)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        # URLError/TimeoutError are OSErrors; bad JSON is a ValueError.
+        say(f"⚠️  GitHub request failed ({url}): {e}", file=sys.stderr)
         return None
 
 
-def fetch_trending(language: str, days: int = 30, per_page: int = 8) -> list[dict]:
+def fetch_trending(language: str, days: int = 30, per_page: int = 8) -> list[Repo]:
     """
     Fetch recently-created repos with significant stars for a given language.
     Returns a list of repo metadata dicts.
     """
     since = (date.today() - timedelta(days=days)).isoformat()
-    lang_encoded = urllib.request.quote(language)
+    lang_encoded = urllib.parse.quote(language)
     url = (
         f"https://api.github.com/search/repositories"
         f"?q=language:{lang_encoded}+created:>{since}+stars:>20"
         f"&sort=stars&order=desc&per_page={per_page}"
     )
     result = _github_request(url)
-    if not result or "items" not in result:
+    if not isinstance(result, dict) or "items" not in result:
         return []
-    return result["items"]
+    return cast(list[Repo], result["items"])
 
 
 # ─── Claude API ───────────────────────────────────────────────────────────────
@@ -156,18 +197,21 @@ def call_claude(prompt: str, max_tokens: int = 2048) -> str:
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             result = json.loads(resp.read())
-            return result["content"][0]["text"]
+            return str(result["content"][0]["text"])
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
         return f"[Claude API error {e.code}: {body[:300]}]"
-    except Exception as e:
-        return f"[Request failed: {e}]"
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        # Network failure / timeout (OSError) or a non-JSON body (ValueError).
+        return f"[Claude request failed: {e}]"
+    except (KeyError, IndexError, TypeError) as e:
+        return f"[Claude response had unexpected shape: {e!r}]"
 
 
 # ─── Formatting ───────────────────────────────────────────────────────────────
 
 
-def format_repo(repo: dict, index: int) -> str:
+def format_repo(repo: Repo, index: int) -> str:
     name = repo.get("full_name", "unknown/unknown")
     desc = repo.get("description") or "(no description)"
     stars = repo.get("stargazers_count", 0)
@@ -183,7 +227,7 @@ def format_repo(repo: dict, index: int) -> str:
 
 
 def build_trending_summary(
-    repos_by_lang: dict[str, list[dict]], days: int = DEFAULT_DAYS
+    repos_by_lang: dict[str, list[Repo]], days: int = DEFAULT_DAYS
 ) -> str:
     """Format trending repos into a compact text block for the Claude prompt."""
     lines = []
@@ -246,26 +290,26 @@ def parse_days(args: list[str], default: int = DEFAULT_DAYS) -> int:
         return default
 
 
-def cmd_trending(args: list[str]):
+def cmd_trending(args: list[str]) -> None:
     langs = parse_lang(args)
     days = parse_days(args)
 
-    print(f"🔍 Fetching trending repos for: {', '.join(langs)}...\n")
+    say(f"🔍 Fetching trending repos for: {', '.join(langs)}...\n")
 
     for lang in langs:
         repos = fetch_trending(lang, days=days)
         if not repos:
-            print(f"  [{lang}] No trending repos found (rate limit or no results)")
+            say(f"  [{lang}] No trending repos found (rate limit or no results)")
             continue
 
-        print(f"┌─ Trending {lang} (last {days} days) {'─' * (40 - len(lang))}")
+        say(f"┌─ Trending {lang} (last {days} days) {'─' * (40 - len(lang))}")
         for i, repo in enumerate(repos, start=1):
-            print(format_repo(repo, i))
-            print()
-        print()
+            say(format_repo(repo, i))
+            say()
+        say()
 
 
-def cmd_suggest(args: list[str]):
+def cmd_suggest(args: list[str]) -> None:
     langs = parse_lang(args)
     count = parse_count(args)
     days = parse_days(args)
@@ -275,20 +319,20 @@ def cmd_suggest(args: list[str]):
         return
 
     if not ANTHROPIC_API_KEY:
-        print("⚠️  ANTHROPIC_API_KEY not set. Set it in .env or environment.")
-        print("   Showing raw trending repos instead:\n")
+        say("⚠️  ANTHROPIC_API_KEY not set. Set it in .env or environment.")
+        say("   Showing raw trending repos instead:\n")
         cmd_trending(args)
         return
 
-    print(f"🔍 Fetching trending repos for: {', '.join(langs)}...")
-    repos_by_lang: dict[str, list[dict]] = {}
+    say(f"🔍 Fetching trending repos for: {', '.join(langs)}...")
+    repos_by_lang: dict[str, list[Repo]] = {}
     for lang in langs:
         repos = fetch_trending(lang, days=days)
         repos_by_lang[lang] = repos
 
     total = sum(len(v) for v in repos_by_lang.values())
-    print(f"   Found {total} trending repos across {len(langs)} language(s)")
-    print(f"🤖 Asking Claude for {count} project ideas...\n")
+    say(f"   Found {total} trending repos across {len(langs)} language(s)")
+    say(f"🤖 Asking Claude for {count} project ideas...\n")
 
     trending_block = build_trending_summary(repos_by_lang, days)
 
@@ -301,8 +345,10 @@ def cmd_suggest(args: list[str]):
 {trending_block}
 
 ## Your task:
-Look at the trending repos above and identify interesting patterns, emerging tools, or gaps.
-Then suggest exactly {count} weekend project ideas that Kevin would genuinely enjoy building.
+Look at the trending repos above and identify interesting patterns, emerging tools, \
+or gaps.
+Then suggest exactly {count} weekend project ideas that Kevin would genuinely enjoy \
+building.
 
 For each idea:
 1. **Name + one-line pitch** — catchy, specific, no buzzwords
@@ -312,30 +358,36 @@ For each idea:
 5. **Weekend scope** — "1 weekend", "2 weekends", or "3 weekends"
 6. **First step** — the single most concrete thing to do to get started
 
-Format as a numbered list. Be direct and opinionated. Skip generic ideas — Kevin doesn't need
-another todo-app or weather widget. Aim for "I can't believe nobody built this yet" energy.
+Format as a numbered list. Be direct and opinionated. Skip generic ideas — Kevin \
+doesn't need
+another todo-app or weather widget. Aim for "I can't believe nobody built this yet" \
+energy.
 
-If the trending repos don't spark anything interesting, invent ideas that fit the general
+If the trending repos don't spark anything interesting, invent ideas that fit the \
+general
 spirit of what's trending (the themes, not the specific repos).
 """
 
     result = call_claude(prompt)
 
-    print("✨ idea-forge — Project Ideas for Kevin\n")
-    print("═" * 60)
-    print(result)
-    print("═" * 60)
-    print(f"\n  Generated by Claude ({MODEL}) from {total} trending repos")
-    print("  Run `idea-forge trending` to see the raw repo data")
-    print('  Like one? `idea-forge save "<title>"` stashes it for later\n')
+    say("✨ idea-forge — Project Ideas for Kevin\n")
+    say("═" * 60)
+    say(result)
+    say("═" * 60)
+    say(f"\n  Generated by Claude ({MODEL}) from {total} trending repos")
+    say("  Run `idea-forge trending` to see the raw repo data")
+    say('  Like one? `idea-forge save "<title>"` stashes it for later\n')
 
 
-def cmd_spark(args: list[str]):
+def cmd_spark(args: list[str]) -> None:
     """Quick off-the-cuff ideas on any topic — no trending data needed."""
-    topic = " ".join(a for a in args if not a.startswith("-")) or "something Kevin would love"
+    topic = (
+        " ".join(a for a in args if not a.startswith("-"))
+        or "something Kevin would love"
+    )
 
     if not ANTHROPIC_API_KEY:
-        print("⚠️  ANTHROPIC_API_KEY not set. Set it in .env or environment.")
+        say("⚠️  ANTHROPIC_API_KEY not set. Set it in .env or environment.")
         return
 
     prompt = f"""Give Kevin 2 concrete weekend project ideas about: {topic}
@@ -360,34 +412,34 @@ Format:
 **Twist:** what makes this one surprising or different
 """
 
-    print(f'\n✨ idea-forge spark — topic: "{topic}"\n')
+    say(f'\n✨ idea-forge spark — topic: "{topic}"\n')
     result = call_claude(prompt, max_tokens=900)
-    print("─" * 60)
-    print(result)
-    print("─" * 60)
-    print('\n💾 `idea-forge save "<title>"` to keep one.')
+    say("─" * 60)
+    say(result)
+    say("─" * 60)
+    say('\n💾 `idea-forge save "<title>"` to keep one.')
 
 
 # ─── Saved ideas ──────────────────────────────────────────────────────────────
 
 
-def load_ideas() -> list[dict]:
+def load_ideas() -> list[Idea]:
     if not IDEAS_FILE.exists():
         return []
     try:
         data = json.loads(IDEAS_FILE.read_text())
     except (json.JSONDecodeError, OSError):
         return []
-    return data if isinstance(data, list) else []
+    return cast(list[Idea], data) if isinstance(data, list) else []
 
 
-def write_ideas(ideas: list[dict]):
+def write_ideas(ideas: list[Idea]) -> None:
     IDEAS_FILE.write_text(json.dumps(ideas, indent=2, ensure_ascii=False) + "\n")
 
 
-def cmd_save(args: list[str]):
+def cmd_save(args: list[str]) -> None:
     if not args or args[0].startswith("-"):
-        print('Usage: idea-forge save "<title>" [--desc TEXT] [--status STATUS]')
+        say('Usage: idea-forge save "<title>" [--desc TEXT] [--status STATUS]')
         return
 
     title = args[0]
@@ -395,7 +447,7 @@ def cmd_save(args: list[str]):
     status = get_arg(args, "--status") or "backlog"
 
     ideas = load_ideas()
-    entry = {
+    entry: Idea = {
         "id": max((i.get("id", 0) for i in ideas), default=0) + 1,
         "title": title,
         "note": desc,
@@ -404,17 +456,17 @@ def cmd_save(args: list[str]):
     }
     ideas.append(entry)
     write_ideas(ideas)
-    print(f"✅ Saved [{entry['id']}]: {title}  (status: {status})")
+    say(f"✅ Saved [{entry['id']}]: {title}  (status: {status})")
 
 
-def cmd_done(args: list[str]):
+def cmd_done(args: list[str]) -> None:
     if not args:
-        print("Usage: idea-forge done <id>")
+        say("Usage: idea-forge done <id>")
         return
     try:
         idea_id = int(args[0])
     except ValueError:
-        print("Error: id must be a number")
+        say("Error: id must be a number")
         return
 
     ideas = load_ideas()
@@ -423,38 +475,45 @@ def cmd_done(args: list[str]):
             idea["status"] = "done"
             idea["done_at"] = datetime.now().strftime("%Y-%m-%d")
             write_ideas(ideas)
-            print(f"✅ Marked [{idea_id}]: {idea.get('title', '?')} → done")
+            say(f"✅ Marked [{idea_id}]: {idea.get('title', '?')} → done")
             return
-    print(f"No idea with id {idea_id} found. Run `idea-forge list` to see ids.")
+    say(f"No idea with id {idea_id} found. Run `idea-forge list` to see ids.")
 
 
-def cmd_list(args: list[str]):
+def cmd_list(args: list[str]) -> None:
     status_filter = get_arg(args, "--status")
     ideas = load_ideas()
 
     if not ideas:
-        print("\nNo saved ideas yet.")
-        print('Run `idea-forge suggest`, then `idea-forge save "<title>"` to keep the good ones.')
+        say("\nNo saved ideas yet.")
+        say(
+            'Run `idea-forge suggest`, then `idea-forge save "<title>"` '
+            "to keep the good ones."
+        )
         return
 
-    shown = [i for i in ideas if i.get("status") == status_filter] if status_filter else ideas
+    shown = (
+        [i for i in ideas if i.get("status") == status_filter]
+        if status_filter
+        else ideas
+    )
     label = f"status: {status_filter}" if status_filter else "all"
-    print(f"\n{'─' * 56}")
-    print(f"  Saved Ideas  ({len(shown)} shown, {label})")
-    print(f"{'─' * 56}")
+    say(f"\n{'─' * 56}")
+    say(f"  Saved Ideas  ({len(shown)} shown, {label})")
+    say(f"{'─' * 56}")
     for idea in shown:
         status = idea.get("status", "backlog")
         icon = STATUS_ICONS.get(status, "○")
         done_str = f"  done: {idea['done_at']}" if idea.get("done_at") else ""
-        print(f"  {icon} [{idea.get('id', '?'):>2}] {idea.get('title', '?')}")
+        say(f"  {icon} [{idea.get('id', '?'):>2}] {idea.get('title', '?')}")
         if idea.get("note"):
-            print(f"         {idea['note'][:72]}")
-        print(f"         {idea.get('saved_at', '?')}  ·  {status}{done_str}")
-    print()
+            say(f"         {idea['note'][:72]}")
+        say(f"         {idea.get('saved_at', '?')}  ·  {status}{done_str}")
+    say()
 
 
-def cmd_help():
-    print("""
+def cmd_help() -> None:
+    say("""
 ✨ idea-forge — AI project idea generator tailored to Kevin's stack
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -500,13 +559,18 @@ NOTES
   `suggest` requires ANTHROPIC_API_KEY — falls back to trending if missing
   Trending = repos created in the last N days (default 30) with 20+ stars
 
-Built by Claude (Cycle 8). Because the best projects start with "I wonder what's trending."
+Built by Claude (Cycle 8). \
+Because the best projects start with "I wonder what's trending."
 """)
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
-COMMANDS = {
+def _cmd_help_args(_args: list[str]) -> None:
+    cmd_help()
+
+
+COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "trending": cmd_trending,
     "suggest": cmd_suggest,
     "forge": cmd_suggest,
@@ -515,13 +579,13 @@ COMMANDS = {
     "save": cmd_save,
     "list": cmd_list,
     "done": cmd_done,
-    "help": lambda _: cmd_help(),
-    "--help": lambda _: cmd_help(),
-    "-h": lambda _: cmd_help(),
+    "help": _cmd_help_args,
+    "--help": _cmd_help_args,
+    "-h": _cmd_help_args,
 }
 
 
-def main():
+def main() -> None:
     argv = sys.argv[1:]
 
     if not argv:
@@ -540,8 +604,8 @@ def main():
     rest = argv[1:]
 
     if command not in COMMANDS:
-        print(f"❓ Unknown command: {command}")
-        print("Run `idea-forge help` for available commands.")
+        say(f"❓ Unknown command: {command}")
+        say("Run `idea-forge help` for available commands.")
         sys.exit(1)
 
     COMMANDS[command](rest)

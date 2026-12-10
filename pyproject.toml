@@ -26,22 +26,6 @@ select = [
 [tool.ruff.lint.mccabe]
 max-complexity = 10
 
-# BASELINE: existing violations, listed per file so CI is green but any NEW rule
-# violation in a file not listed here (or of a rule not listed for its file)
-# fails. Cleanup tickets delete entries as they fix them. Do NOT add entries
-# for new code; fix the code instead.
-[tool.ruff.lint.per-file-ignores]
-"projects/bot-dashboard/app.py" = ["ANN201", "BLE001", "E501"]
-"projects/dev-insights/insights.py" = ["ANN201", "B007", "BLE001", "C901", "E501", "PLR2004", "T201"]
-"projects/discord-bridge/bot.py" = ["ANN201", "E501", "T201"]
-"projects/discord-bridge/post.py" = ["ANN201", "BLE001", "E501", "T201"]
-"projects/idea-forge/idea_forge.py" = ["ANN201", "BLE001", "E501", "PLR2004", "T201"]
-"projects/kegbot-claude/briefing.py" = ["ANN201", "BLE001", "C901", "E501", "T201"]
-"projects/kegbot-claude/kegbot.py" = ["ANN201", "ANN202", "BLE001", "C901", "E501", "E741", "PLR2004", "T201"]
-"projects/matchamap-tools/batch_export.py" = ["ANN002", "ANN003", "ANN201", "BLE001", "E501", "T201"]
-"projects/matchamap-tools/cafe_finder.py" = ["ANN001", "ANN201", "E501", "T201"]
-"projects/matchamap-tools/quality_report.py" = ["ANN201", "E501", "PLR2004", "T201"]
-"projects/recipe-ai/recipe.py" = ["ANN201", "BLE001", "C901", "E501", "PLR2004", "T201"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -49,24 +33,11 @@ strict = true
 files = ["projects"]
 explicit_package_bases = true
 
-# BASELINE: modules with existing strict errors. Remove a module from this list
-# once its annotations are fixed. New modules are NOT allowed here: fully type
-# them (explicit parameter and return types, no Any, narrow unknown values).
-[[tool.mypy.overrides]]
-module = [
-  "app", "insights", "bot", "post", "forge", "idea", "idea_forge", "ideas",
-  "briefing", "kegbot", "batch_export", "cafe_finder", "quality_report", "recipe",
-]
-ignore_errors = true
-
 # Third-party packages without type stubs. Only list a package here with a
 # reason; prefer installing its types package.
+# Reason: discord.py, flask and python-dotenv are runtime deps of bot-dashboard and
+# discord-bridge that CI does not install; code wraps their decorators with
+# typed helpers so nothing untyped leaks.
 [[tool.mypy.overrides]]
-module = ["discord", "discord.*", "flask", "flask.*"]
+module = ["discord", "discord.*", "flask", "flask.*", "dotenv", "dotenv.*"]
 ignore_missing_imports = true
-
-# Reason: the baselined modules above are untyped, so their tests must call them.
-# Delete an entry when its module is annotated.
-[[tool.mypy.overrides]]
-module = ["test_insights", "test_briefing", "test_kegbot", "test_recipe", "test_cafe_finder"]
-disallow_untyped_calls = false

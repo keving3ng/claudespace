@@ -18,14 +18,17 @@ Usage:
     insights help
 """
 
+import http.client
 import json
 import os
 import sys
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TextIO, TypedDict, cast
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -39,10 +42,57 @@ HEAT_LABELS = ["0", "1", "2-4", "5-9", "10+"]
 
 WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
+# Heat-level bucket upper bounds (inclusive): 2-4 commits, 5-9 commits
+HEAT_LOW_MAX = 4
+HEAT_MID_MAX = 9
+
+DAYS_PER_WEEK = 7
+SUNDAY = 6  # date.weekday() value
+HTTP_NOT_FOUND = 404
+STREAK_ROLL_DAYS = 7  # "week-long streak" celebration threshold
+STREAK_CHAIN_DAYS = 3  # "don't break the chain" threshold
+TREND_MIN_DAYS = 14  # need two full weeks to compare week-over-week
+
+PushRecord = tuple[date, int, str]  # (day, commit_count, repo_name)
+
+
+class RepoBreakdown(TypedDict):
+    """Per-repo stats from fetch_repo_breakdown."""
+
+    commits: int
+    active_days: int
+    first: date
+    last: date
+    velocity: float
+    span_days: int
+
+
+class RepoWeekly(TypedDict):
+    """Per-repo weekly stats from fetch_push_events_by_repo."""
+
+    total: int
+    by_week: dict[date, int]
+    first_seen: date | None
+    last_seen: date | None
+
+
+class EventsByRepo(TypedDict):
+    """Per-repo commit counts and push dates from fetch_events_by_repo."""
+
+    commits: dict[str, int]
+    dates: dict[str, list[date]]
+
+
+def say(*parts: object, end: str = "\n", file: TextIO | None = None) -> None:
+    """Write CLI output (the product of this tool) to stdout or the given stream."""
+    stream = sys.stdout if file is None else file
+    stream.write(" ".join(str(p) for p in parts) + end)
+
+
 # ─── Env / Config ─────────────────────────────────────────────────────────────
 
 
-def load_env():
+def load_env() -> None:
     for env_path in [
         Path(__file__).parent / ".env",
         REPO_ROOT / ".env",
@@ -64,7 +114,8 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 # ─── GitHub API ───────────────────────────────────────────────────────────────
 
 
-def _github_request(url: str) -> dict | list | None:
+def _github_request(url: str) -> object:
+    """GET a GitHub API URL and return the decoded JSON, or None on failure."""
     headers = {
         "Accept": "application/vnd.github.v3+json",
         "User-Agent": "dev-insights/1.0",
@@ -75,48 +126,65 @@ def _github_request(url: str) -> dict | list | None:
     req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read())
+            return cast(object, json.loads(resp.read()))
     except urllib.error.HTTPError as e:
-        if e.code == 404:
+        if e.code == HTTP_NOT_FOUND:
             return None
         body = e.read().decode("utf-8", errors="replace")
-        print(f"⚠️  GitHub API error {e.code}: {body[:200]}", file=sys.stderr)
+        say(f"⚠️  GitHub API error {e.code}: {body[:200]}", file=sys.stderr)
         return None
-    except Exception as e:
-        print(f"⚠️  Request failed: {e}", file=sys.stderr)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        # URLError/TimeoutError are OSErrors; bad JSON is a ValueError.
+        say(f"⚠️  GitHub request failed ({url}): {e}", file=sys.stderr)
         return None
 
 
-def _fetch_raw_events(username: str, days: int = 90) -> tuple[list, bool]:
+def _push_record(event: object) -> PushRecord | None:
+    """Parse one GitHub event into (day, commits, repo), or None if not a push."""
+    if not isinstance(event, dict) or event.get("type") != "PushEvent":
+        return None
+    created_at = event.get("created_at", "")
+    if not isinstance(created_at, str):
+        return None
+    try:
+        event_date = datetime.strptime(created_at[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    payload = event.get("payload", {})
+    commits = payload.get("commits", []) if isinstance(payload, dict) else []
+    num_commits = len(commits) if isinstance(commits, list) else 0
+    repo = event.get("repo", {})
+    repo_name = repo.get("name", "unknown") if isinstance(repo, dict) else "unknown"
+    return event_date, max(num_commits, 1), str(repo_name)
+
+
+def _fetch_raw_events(username: str, days: int = 90) -> tuple[list[PushRecord], bool]:
     """
     Fetch raw PushEvent records for a user.
     Returns ([(date, commit_count, repo_name), ...], hit_cutoff).
-    Shared by fetch_push_events and fetch_repo_breakdown.
+    Shared by every fetch_* helper below.
     """
     cutoff = date.today() - timedelta(days=days)
-    records: list[tuple[date, int, str]] = []
+    records: list[PushRecord] = []
     hit_cutoff = False
 
     for page in range(1, 4):  # max 3 pages = 300 events
-        url = f"https://api.github.com/users/{username}/events?per_page=100&page={page}"
+        url = (
+            f"https://api.github.com/users/{username}/events"
+            f"?per_page=100&page={page}"
+        )
         events = _github_request(url)
         if not events or not isinstance(events, list):
             break
 
         for event in events:
-            if event.get("type") != "PushEvent":
+            record = _push_record(event)
+            if record is None:
                 continue
-            created_at = event.get("created_at", "")
-            try:
-                event_date = datetime.strptime(created_at[:10], "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if event_date < cutoff:
+            if record[0] < cutoff:
                 hit_cutoff = True
                 continue
-            num_commits = len(event.get("payload", {}).get("commits", []))
-            repo_name = event.get("repo", {}).get("name", "unknown")
-            records.append((event_date, max(num_commits, 1), repo_name))
+            records.append(record)
 
         if hit_cutoff:
             break
@@ -133,99 +201,58 @@ def fetch_push_events(username: str, days: int = 90) -> dict[date, int]:
     return dict(commit_counts)
 
 
-def fetch_repo_breakdown(username: str, days: int = 91) -> dict[str, dict]:
+def fetch_repo_breakdown(username: str, days: int = 91) -> dict[str, RepoBreakdown]:
     """
     Return per-repo stats: {repo_name: {commits, days_active, first, last}}.
     """
     records, _ = _fetch_raw_events(username, days)
-    repos: dict[str, dict] = {}
+    commits: dict[str, int] = defaultdict(int)
+    active_days: dict[str, set[date]] = defaultdict(set)
 
     for event_date, num_commits, repo_name in records:
-        if repo_name not in repos:
-            repos[repo_name] = {
-                "commits": 0,
-                "active_days": set(),
-                "first": event_date,
-                "last": event_date,
-            }
-        entry = repos[repo_name]
-        entry["commits"] += num_commits
-        entry["active_days"].add(event_date)
-        entry["first"] = min(entry["first"], event_date)
-        entry["last"] = max(entry["last"], event_date)
+        commits[repo_name] += num_commits
+        active_days[repo_name].add(event_date)
 
     # Convert sets to counts, compute velocity (commits per active day)
-    for name, entry in repos.items():
-        active_day_count = len(entry["active_days"])
-        entry["active_days"] = active_day_count
-        span_days = max((entry["last"] - entry["first"]).days + 1, 1)
-        entry["velocity"] = round(entry["commits"] / span_days, 2)  # commits/calendar day
-        entry["span_days"] = span_days
-
+    repos: dict[str, RepoBreakdown] = {}
+    for repo_name, repo_days in active_days.items():
+        first, last = min(repo_days), max(repo_days)
+        span_days = max((last - first).days + 1, 1)
+        repos[repo_name] = {
+            "commits": commits[repo_name],
+            "active_days": len(repo_days),
+            "first": first,
+            "last": last,
+            # commits/calendar day
+            "velocity": round(commits[repo_name] / span_days, 2),
+            "span_days": span_days,
+        }
     return repos
 
 
-def fetch_push_events_by_repo(username: str, days: int = 90) -> dict[str, dict]:
+def fetch_push_events_by_repo(username: str, days: int = 90) -> dict[str, RepoWeekly]:
     """
     Fetch PushEvent data grouped by repo, returning:
       { repo_name: { "total": N, "by_week": {week_start_date: count} } }
     """
-    cutoff = date.today() - timedelta(days=days)
-    # repo_name -> {total, by_week: {week_start: count}, first_seen, last_seen}
-    repos: dict[str, dict] = defaultdict(lambda: {
-        "total": 0,
-        "by_week": defaultdict(int),
-        "first_seen": None,
-        "last_seen": None,
-    })
+    records, _ = _fetch_raw_events(username, days)
+    repos: dict[str, RepoWeekly] = {}
 
-    for page in range(1, 4):
-        url = f"https://api.github.com/users/{username}/events?per_page=100&page={page}"
-        events = _github_request(url)
-        if not events or not isinstance(events, list):
-            break
+    for event_date, count, repo_name in records:
+        # Week alignment: Monday
+        week_start = event_date - timedelta(days=event_date.weekday())
+        r = repos.setdefault(
+            repo_name,
+            {"total": 0, "by_week": {}, "first_seen": None, "last_seen": None},
+        )
+        r["total"] += count
+        r["by_week"][week_start] = r["by_week"].get(week_start, 0) + count
+        if r["first_seen"] is None or event_date < r["first_seen"]:
+            r["first_seen"] = event_date
+        if r["last_seen"] is None or event_date > r["last_seen"]:
+            r["last_seen"] = event_date
 
-        reached_cutoff = False
-        for event in events:
-            if event.get("type") != "PushEvent":
-                continue
-            created_at = event.get("created_at", "")
-            try:
-                event_date = datetime.strptime(created_at[:10], "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if event_date < cutoff:
-                reached_cutoff = True
-                continue
-
-            repo_name = event.get("repo", {}).get("name", "unknown")
-            num_commits = len(event.get("payload", {}).get("commits", []))
-            count = max(num_commits, 1)
-
-            # Week alignment: Monday
-            week_start = event_date - timedelta(days=event_date.weekday())
-
-            r = repos[repo_name]
-            r["total"] += count
-            r["by_week"][week_start] += count
-            if r["first_seen"] is None or event_date < r["first_seen"]:
-                r["first_seen"] = event_date
-            if r["last_seen"] is None or event_date > r["last_seen"]:
-                r["last_seen"] = event_date
-
-        if reached_cutoff:
-            break
-
-    # Freeze defaultdicts
-    return {
-        k: {
-            "total": v["total"],
-            "by_week": dict(v["by_week"]),
-            "first_seen": v["first_seen"],
-            "last_seen": v["last_seen"],
-        }
-        for k, v in repos.items()
-    }
+    return repos
 
 
 def fetch_repo_stats(username: str, days: int = 91) -> dict[str, int]:
@@ -233,42 +260,19 @@ def fetch_repo_stats(username: str, days: int = 91) -> dict[str, int]:
     Fetch push events and return {repo_full_name: commit_count} for the last
     `days` days. Used by the `repos` command.
     """
-    cutoff = date.today() - timedelta(days=days)
+    records, _ = _fetch_raw_events(username, days)
     repo_counts: dict[str, int] = defaultdict(int)
-
-    for page in range(1, 4):
-        url = f"https://api.github.com/users/{username}/events?per_page=100&page={page}"
-        events = _github_request(url)
-        if not events or not isinstance(events, list):
-            break
-
-        reached_cutoff = False
-        for event in events:
-            if event.get("type") != "PushEvent":
-                continue
-            created_at = event.get("created_at", "")
-            try:
-                event_date = datetime.strptime(created_at[:10], "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if event_date < cutoff:
-                reached_cutoff = True
-                continue
-            repo_name = event.get("repo", {}).get("name", "unknown")
-            num_commits = len(event.get("payload", {}).get("commits", []))
-            repo_counts[repo_name] += max(num_commits, 1)
-
-        if reached_cutoff:
-            break
-
+    for _event_date, num_commits, repo_name in records:
+        repo_counts[repo_name] += num_commits
     return dict(repo_counts)
 
 
-def fetch_user_info(username: str) -> dict | None:
-    return _github_request(f"https://api.github.com/users/{username}")
+def fetch_user_info(username: str) -> dict[str, object] | None:
+    info = _github_request(f"https://api.github.com/users/{username}")
+    return cast(dict[str, object], info) if isinstance(info, dict) else None
 
 
-def fetch_events_by_repo(username: str, days: int = 91) -> dict:
+def fetch_events_by_repo(username: str, days: int = 91) -> EventsByRepo:
     """
     Fetch PushEvent data, returning per-repo stats:
       {
@@ -276,35 +280,13 @@ def fetch_events_by_repo(username: str, days: int = 91) -> dict:
         "dates":   { "owner/repo": [date, ...], ... },
       }
     """
-    cutoff = date.today() - timedelta(days=days)
+    records, _ = _fetch_raw_events(username, days)
     repo_commits: dict[str, int] = defaultdict(int)
     repo_dates: dict[str, list[date]] = defaultdict(list)
 
-    for page in range(1, 4):
-        url = f"https://api.github.com/users/{username}/events?per_page=100&page={page}"
-        events = _github_request(url)
-        if not events or not isinstance(events, list):
-            break
-
-        reached_cutoff = False
-        for event in events:
-            if event.get("type") != "PushEvent":
-                continue
-            created_at = event.get("created_at", "")
-            try:
-                event_date = datetime.strptime(created_at[:10], "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if event_date < cutoff:
-                reached_cutoff = True
-                continue
-            repo_name = event.get("repo", {}).get("name", "unknown")
-            num_commits = len(event.get("payload", {}).get("commits", []))
-            repo_commits[repo_name] += max(num_commits, 1)
-            repo_dates[repo_name].append(event_date)
-
-        if reached_cutoff:
-            break
+    for event_date, num_commits, repo_name in records:
+        repo_commits[repo_name] += num_commits
+        repo_dates[repo_name].append(event_date)
 
     return {
         "commits": dict(repo_commits),
@@ -320,9 +302,9 @@ def heat_level(count: int) -> int:
         return 0
     if count == 1:
         return 1
-    if count <= 4:
+    if count <= HEAT_LOW_MAX:
         return 2
-    if count <= 9:
+    if count <= HEAT_MID_MAX:
         return 3
     return 4
 
@@ -330,7 +312,16 @@ def heat_level(count: int) -> int:
 # ─── Streak calculation ───────────────────────────────────────────────────────
 
 
-def calculate_streaks(commit_counts: dict[date, int]) -> dict:
+def _streak_ending_at(commit_counts: dict[date, int], day: date) -> int:
+    """Count consecutive active days walking back from `day`."""
+    current = 0
+    while day in commit_counts and commit_counts[day] > 0:
+        current += 1
+        day -= timedelta(days=1)
+    return current
+
+
+def calculate_streaks(commit_counts: dict[date, int]) -> dict[str, int]:
     """Return current streak, longest streak, and total active days."""
     if not commit_counts:
         return {"current": 0, "longest": 0, "total_days": 0, "total_commits": 0}
@@ -351,18 +342,10 @@ def calculate_streaks(commit_counts: dict[date, int]) -> dict:
 
     # Current streak — walk back from today
     today = date.today()
-    current = 0
-    check = today
-    while check in commit_counts and commit_counts[check] > 0:
-        current += 1
-        check -= timedelta(days=1)
+    current = _streak_ending_at(commit_counts, today)
     # Also check if yesterday was the last active day (streak still "alive")
     if current == 0:
-        yesterday = today - timedelta(days=1)
-        check = yesterday
-        while check in commit_counts and commit_counts[check] > 0:
-            current += 1
-            check -= timedelta(days=1)
+        current = _streak_ending_at(commit_counts, today - timedelta(days=1))
 
     return {
         "current": current,
@@ -375,39 +358,27 @@ def calculate_streaks(commit_counts: dict[date, int]) -> dict:
 # ─── Heatmap rendering ────────────────────────────────────────────────────────
 
 
-def render_heatmap(commit_counts: dict[date, int], username: str, days: int = 91) -> str:
-    """
-    Render a GitHub-style contribution heatmap to a string.
-    Layout: rows = weekdays (Mon-Sun), columns = weeks (oldest → newest).
-    """
-    today = date.today()
-    # Align start to Monday of the week 'days' ago
-    start = today - timedelta(days=days - 1)
-    # Roll back to Monday
-    start -= timedelta(days=start.weekday())
-
-    # Build list of all days from start to today
-    all_days: list[date] = []
-    d = start
-    while d <= today:
-        all_days.append(d)
-        d += timedelta(days=1)
-
-    # Group by week
+def _heatmap_weeks(start: date, today: date) -> list[list[date | None]]:
+    """Group the days from `start` to `today` into Monday-first weeks."""
     weeks: list[list[date | None]] = []
     week: list[date | None] = []
-    for d in all_days:
+    d = start
+    while d <= today:
         week.append(d)
-        if d.weekday() == 6:  # Sunday
+        if d.weekday() == SUNDAY:
             weeks.append(week)
             week = []
+        d += timedelta(days=1)
     if week:
         # Pad incomplete final week
-        while len(week) < 7:
+        while len(week) < DAYS_PER_WEEK:
             week.append(None)
         weeks.append(week)
+    return weeks
 
-    # Build month header
+
+def _month_header(weeks: list[list[date | None]]) -> str:
+    """Month labels positioned above the first week of each month."""
     month_header = "     "  # 5 chars for row label
     last_month = None
     for w in weeks:
@@ -419,20 +390,46 @@ def render_heatmap(commit_counts: dict[date, int], username: str, days: int = 91
             last_month = first.month
         else:
             month_header += " " * len(HEAT_CHARS[0])
+    return month_header
 
-    lines = [month_header]
 
-    for wd in range(7):  # Monday=0 ... Sunday=6
-        row_label = WEEKDAY_LABELS[wd][:3].ljust(4) + " "
-        row = row_label
-        for w in weeks:
-            day = w[wd] if wd < len(w) else None
-            if day is None or day > today:
-                row += "   "  # blank padding
-            else:
-                count = commit_counts.get(day, 0)
-                row += HEAT_CHARS[heat_level(count)]
-        lines.append(row)
+def _heatmap_row(
+    wd: int,
+    weeks: list[list[date | None]],
+    commit_counts: dict[date, int],
+    today: date,
+) -> str:
+    """One weekday row of heat cells across all weeks."""
+    row = WEEKDAY_LABELS[wd][:3].ljust(4) + " "
+    for w in weeks:
+        day = w[wd] if wd < len(w) else None
+        if day is None or day > today:
+            row += "   "  # blank padding
+        else:
+            count = commit_counts.get(day, 0)
+            row += HEAT_CHARS[heat_level(count)]
+    return row
+
+
+def render_heatmap(
+    commit_counts: dict[date, int], username: str, days: int = 91
+) -> str:
+    """
+    Render a GitHub-style contribution heatmap to a string.
+    Layout: rows = weekdays (Mon-Sun), columns = weeks (oldest → newest).
+    """
+    today = date.today()
+    # Align start to Monday of the week 'days' ago
+    start = today - timedelta(days=days - 1)
+    # Roll back to Monday
+    start -= timedelta(days=start.weekday())
+
+    weeks = _heatmap_weeks(start, today)
+    lines = [_month_header(weeks)]
+    lines.extend(
+        _heatmap_row(wd, weeks, commit_counts, today)
+        for wd in range(DAYS_PER_WEEK)  # Monday=0 ... Sunday=6
+    )
 
     # Legend
     legend = "\n     "
@@ -444,7 +441,9 @@ def render_heatmap(commit_counts: dict[date, int], username: str, days: int = 91
     # Stats line
     total = sum(commit_counts.values())
     active = sum(1 for c in commit_counts.values() if c > 0)
-    lines.append(f"\n     {total} commits across {active} active days in the last ~{days} days")
+    lines.append(
+        f"\n     {total} commits across {active} active days in the last ~{days} days"
+    )
 
     return "\n".join(lines)
 
@@ -464,27 +463,27 @@ def get_username(args: list[str]) -> str:
     return DEFAULT_USERNAME
 
 
-def cmd_heatmap(args: list[str]):
+def cmd_heatmap(args: list[str]) -> None:
     username = get_username(args)
     days = 91
 
-    print(f"🗓  Fetching activity for @{username}...")
+    say(f"🗓  Fetching activity for @{username}...")
     commit_counts = fetch_push_events(username, days=days)
 
     if not commit_counts:
-        print(f"\n⚠️  No push events found for @{username} in the last {days} days.")
-        print("   (GitHub API only returns public events, and only the last ~300)")
+        say(f"\n⚠️  No push events found for @{username} in the last {days} days.")
+        say("   (GitHub API only returns public events, and only the last ~300)")
         return
 
-    print(f"\n📊 Contribution Heatmap — @{username} (last ~{days} days)\n")
-    print(render_heatmap(commit_counts, username, days))
-    print()
+    say(f"\n📊 Contribution Heatmap — @{username} (last ~{days} days)\n")
+    say(render_heatmap(commit_counts, username, days))
+    say()
 
 
-def cmd_streak(args: list[str]):
+def cmd_streak(args: list[str]) -> None:
     username = get_username(args)
 
-    print(f"🔥 Fetching streak data for @{username}...")
+    say(f"🔥 Fetching streak data for @{username}...")
     commit_counts = fetch_push_events(username, days=91)
     stats = calculate_streaks(commit_counts)
 
@@ -492,90 +491,106 @@ def cmd_streak(args: list[str]):
     today_count = commit_counts.get(today, 0)
     yesterday_count = commit_counts.get(today - timedelta(days=1), 0)
 
-    print(f"\n🔥 Coding Streak — @{username}\n")
-    print(f"   Current streak:   {stats['current']} day(s)")
-    print(f"   Longest streak:   {stats['longest']} day(s)  (last 91 days)")
-    print(f"   Active days:      {stats['total_days']} / 91")
-    print(f"   Total commits:    {stats['total_commits']}")
-    print()
+    say(f"\n🔥 Coding Streak — @{username}\n")
+    say(f"   Current streak:   {stats['current']} day(s)")
+    say(f"   Longest streak:   {stats['longest']} day(s)  (last 91 days)")
+    say(f"   Active days:      {stats['total_days']} / 91")
+    say(f"   Total commits:    {stats['total_commits']}")
+    say()
 
     # Today's status
     if today_count > 0:
-        print(f"   ✅  Today: {today_count} commit(s) — streak is alive")
+        say(f"   ✅  Today: {today_count} commit(s) — streak is alive")
     elif yesterday_count > 0:
-        print(f"   ⏳  No commits yet today (yesterday: {yesterday_count}) — keep it going!")
+        say(
+            f"   ⏳  No commits yet today (yesterday: {yesterday_count})"
+            " — keep it going!"
+        )
     else:
-        print("   💤  No commits today or yesterday")
+        say("   💤  No commits today or yesterday")
 
     # Encouragement
-    if stats["current"] >= 7:
-        print("\n   🚀 Week-long streak! You're on a roll.")
-    elif stats["current"] >= 3:
-        print(f"\n   ⚡ {stats['current']}-day streak. Don't break the chain.")
+    if stats["current"] >= STREAK_ROLL_DAYS:
+        say("\n   🚀 Week-long streak! You're on a roll.")
+    elif stats["current"] >= STREAK_CHAIN_DAYS:
+        say(f"\n   ⚡ {stats['current']}-day streak. Don't break the chain.")
     elif stats["current"] == 0 and stats["total_days"] > 0:
-        print("\n   💪 Time to start a new streak.")
+        say("\n   💪 Time to start a new streak.")
 
-    print()
+    say()
 
 
-def cmd_summary(args: list[str]):
+def _say_user_header(username: str, user_info: dict[str, object] | None) -> None:
+    """Banner with the user's name, bio and repo/follower counts."""
+    say()
+    say("═" * 60)
+    say(f"  dev-insights — @{username}")
+    if user_info:
+        name = user_info.get("name") or username
+        bio = str(user_info.get("bio") or "")
+        followers = user_info.get("followers", 0)
+        public_repos = user_info.get("public_repos", 0)
+        say(f"  {name}")
+        if bio:
+            say(f"  {bio[:55]}")
+        say(f"  {public_repos} public repos · {followers} followers")
+    say("═" * 60)
+    say()
+
+
+def _say_busiest_periods(commit_counts: dict[date, int]) -> None:
+    """Most active day of the week and most active week."""
+    dow_counts: Counter[int] = Counter()
+    for d, count in commit_counts.items():
+        if count > 0:
+            dow_counts[d.weekday()] += count
+    if dow_counts:
+        best_dow = max(dow_counts, key=lambda k: dow_counts[k])
+        say(
+            f"   Most active day: {WEEKDAY_LABELS[best_dow]} "
+            f"({dow_counts[best_dow]} commits)"
+        )
+
+    week_counts: Counter[date] = Counter()
+    for d, count in commit_counts.items():
+        week_start = d - timedelta(days=d.weekday())
+        week_counts[week_start] += count
+    if week_counts:
+        best_week = max(week_counts, key=lambda k: week_counts[k])
+        say(
+            f"   Most active week: {best_week.strftime('%b %d')}  "
+            f"({week_counts[best_week]} commits)"
+        )
+
+
+def cmd_summary(args: list[str]) -> None:
     username = get_username(args)
     days = 91
 
-    print(f"📈 Fetching data for @{username}...")
+    say(f"📈 Fetching data for @{username}...")
 
     # Parallel-ish: fetch events and user info
     commit_counts = fetch_push_events(username, days=days)
     user_info = fetch_user_info(username)
 
-    print()
-    print("═" * 60)
-    print(f"  dev-insights — @{username}")
-    if user_info:
-        name = user_info.get("name") or username
-        bio = user_info.get("bio") or ""
-        followers = user_info.get("followers", 0)
-        public_repos = user_info.get("public_repos", 0)
-        print(f"  {name}")
-        if bio:
-            print(f"  {bio[:55]}")
-        print(f"  {public_repos} public repos · {followers} followers")
-    print("═" * 60)
-    print()
+    _say_user_header(username, user_info)
 
     if commit_counts:
-        print("📊 Contribution Heatmap\n")
-        print(render_heatmap(commit_counts, username, days))
-        print()
+        say("📊 Contribution Heatmap\n")
+        say(render_heatmap(commit_counts, username, days))
+        say()
 
         stats = calculate_streaks(commit_counts)
-        print("🔥 Streak Summary\n")
-        print(f"   Current streak:  {stats['current']} day(s)")
-        print(f"   Longest streak:  {stats['longest']} day(s)  (last 91 days)")
-        print(f"   Active days:     {stats['total_days']} / 91")
-        print(f"   Total commits:   {stats['total_commits']}")
-
-        # Most active days of the week
-        dow_counts: Counter = Counter()
-        for d, count in commit_counts.items():
-            if count > 0:
-                dow_counts[d.weekday()] += count
-        if dow_counts:
-            best_dow = max(dow_counts, key=dow_counts.get)
-            print(f"   Most active day: {WEEKDAY_LABELS[best_dow]} ({dow_counts[best_dow]} commits)")
-
-        # Most active week
-        week_counts: Counter = Counter()
-        for d, count in commit_counts.items():
-            week_start = d - timedelta(days=d.weekday())
-            week_counts[week_start] += count
-        if week_counts:
-            best_week = max(week_counts, key=week_counts.get)
-            print(f"   Most active week: {best_week.strftime('%b %d')}  ({week_counts[best_week]} commits)")
+        say("🔥 Streak Summary\n")
+        say(f"   Current streak:  {stats['current']} day(s)")
+        say(f"   Longest streak:  {stats['longest']} day(s)  (last 91 days)")
+        say(f"   Active days:     {stats['total_days']} / 91")
+        say(f"   Total commits:   {stats['total_commits']}")
+        _say_busiest_periods(commit_counts)
     else:
-        print(f"⚠️  No push events found for @{username} in the last {days} days.")
+        say(f"⚠️  No push events found for @{username} in the last {days} days.")
 
-    print()
+    say()
 
 
 def _get_days(args: list[str], default: int = 91) -> int:
@@ -590,17 +605,48 @@ def _get_days(args: list[str], default: int = 91) -> int:
     return default
 
 
-def cmd_repos(args: list[str]):
+def _repo_span(date_list: list[date]) -> str:
+    """Suffix like " (Nd span)" when a repo's pushes cover more than one day."""
+    if not date_list:
+        return ""
+    span_days = (date_list[-1] - date_list[0]).days + 1
+    return f" ({span_days}d span)" if span_days > 1 else ""
+
+
+def _say_top_repo_trend(top_repo: str, top_dates: list[date], days: int) -> None:
+    """Week-over-week velocity line for the most active repo."""
+    if not top_dates or days < TREND_MIN_DAYS:
+        return
+    today = date.today()
+    last_week_commits = sum(
+        1 for d in top_dates if (today - d).days <= DAYS_PER_WEEK
+    )
+    prior_week_commits = sum(
+        1 for d in top_dates if DAYS_PER_WEEK < (today - d).days <= TREND_MIN_DAYS
+    )
+    if last_week_commits > prior_week_commits:
+        trend = "↑ accelerating"
+    elif last_week_commits < prior_week_commits:
+        trend = "↓ slowing"
+    else:
+        trend = "→ steady"
+    say(
+        f"\n  {top_repo}: {last_week_commits} commits last 7d vs "
+        f"{prior_week_commits} prior 7d — {trend}"
+    )
+
+
+def cmd_repos(args: list[str]) -> None:
     username = get_username(args)
     days = _get_days(args, default=91)
 
-    print(f"🗂  Fetching repo activity for @{username} (last {days} days)...")
+    say(f"🗂  Fetching repo activity for @{username} (last {days} days)...")
     data = fetch_events_by_repo(username, days=days)
     repo_commits = data["commits"]
     repo_dates = data["dates"]
 
     if not repo_commits:
-        print(f"\n⚠️  No push events found for @{username} in the last {days} days.")
+        say(f"\n⚠️  No push events found for @{username} in the last {days} days.")
         return
 
     # Sort by commit count descending
@@ -609,53 +655,34 @@ def cmd_repos(args: list[str]):
     bar_width = 24  # max bar width in chars
     weeks = max(days / 7, 1)
 
-    print(f"\n🗂  Most Active Repos — @{username}  (last ~{days} days)\n")
-    header = f"  {'Rank':<5} {'Repository':<35} {'Commits':>7}   {'Weekly avg':>10}   Bar"
-    print(header)
-    print("  " + "─" * (len(header) - 2))
+    say(f"\n🗂  Most Active Repos — @{username}  (last ~{days} days)\n")
+    header = (
+        f"  {'Rank':<5} {'Repository':<35} {'Commits':>7}   {'Weekly avg':>10}   Bar"
+    )
+    say(header)
+    say("  " + "─" * (len(header) - 2))
 
     for rank, (repo, count) in enumerate(ranked, start=1):
         bar_len = max(1, round((count / max_commits) * bar_width))
         bar = "█" * bar_len
         velocity = count / weeks
-        date_list = repo_dates.get(repo, [])
-        span = ""
-        if date_list:
-            first, last = date_list[0], date_list[-1]
-            span_days = (last - first).days + 1
-            if span_days > 1:
-                span = f" ({span_days}d span)"
-        print(
+        span = _repo_span(repo_dates.get(repo, []))
+        say(
             f"  {rank:<5} {repo:<35} {count:>7}   {velocity:>8.1f}/wk   {bar}{span}"
         )
 
     total = sum(repo_commits.values())
-    print(f"\n  Total: {total} commits across {len(ranked)} repo(s)")
+    say(f"\n  Total: {total} commits across {len(ranked)} repo(s)")
 
     # Week-over-week velocity for the top repo
     if ranked:
         top_repo, _ = ranked[0]
-        top_dates = repo_dates.get(top_repo, [])
-        if top_dates and days >= 14:
-            today = date.today()
-            last_week_commits = sum(
-                1 for d in top_dates if (today - d).days <= 7
-            )
-            prior_week_commits = sum(
-                1 for d in top_dates if 7 < (today - d).days <= 14
-            )
-            if last_week_commits > prior_week_commits:
-                trend = "↑ accelerating"
-            elif last_week_commits < prior_week_commits:
-                trend = "↓ slowing"
-            else:
-                trend = "→ steady"
-            print(f"\n  {top_repo}: {last_week_commits} commits last 7d vs {prior_week_commits} prior 7d — {trend}")
-    print()
+        _say_top_repo_trend(top_repo, repo_dates.get(top_repo, []), days)
+    say()
 
 
-def cmd_help():
-    print("""
+def cmd_help() -> None:
+    say("""
 📈 insights — Terminal GitHub activity dashboard
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -700,18 +727,22 @@ Built by Claude (Cycles 7-8). Because knowing which repo is on fire matters.
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
-COMMANDS = {
+def _cmd_help_args(_args: list[str]) -> None:
+    cmd_help()
+
+
+COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "heatmap": cmd_heatmap,
     "streak": cmd_streak,
     "repos": cmd_repos,
     "summary": cmd_summary,
-    "help": lambda _: cmd_help(),
-    "--help": lambda _: cmd_help(),
-    "-h": lambda _: cmd_help(),
+    "help": _cmd_help_args,
+    "--help": _cmd_help_args,
+    "-h": _cmd_help_args,
 }
 
 
-def main():
+def main() -> None:
     argv = sys.argv[1:]
 
     if not argv:
@@ -722,8 +753,8 @@ def main():
     rest = argv[1:]
 
     if command not in COMMANDS:
-        print(f"❓ Unknown command: {command}")
-        print("Run `insights help` for available commands.")
+        say(f"❓ Unknown command: {command}")
+        say("Run `insights help` for available commands.")
         sys.exit(1)
 
     COMMANDS[command](rest)

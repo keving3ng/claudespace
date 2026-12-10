@@ -6,7 +6,9 @@ Serves status, start/stop/run-now, and log tail. Bind to 127.0.0.1 only.
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar, cast
 
 from flask import Flask, jsonify, request, send_from_directory
 
@@ -27,7 +29,30 @@ KEGBOT_SCRIPT = KEGBOT_DIR / "kegbot.py"
 MATCHAMAP_DIR = WORKSPACE / "projects" / "matchamap-tools"
 
 APP_DIR = Path(__file__).resolve().parent
-app = Flask(__name__, static_folder=str(APP_DIR / "static"), template_folder=str(APP_DIR / "templates"))
+app = Flask(
+    __name__,
+    static_folder=str(APP_DIR / "static"),
+    template_folder=str(APP_DIR / "templates"),
+)
+
+# What a view returns: a flask Response or a (Response, status) pair. flask has no
+# type stubs in CI, so its values are opaque here; `object` keeps views typed
+# without leaking Any.
+ViewResult = object
+F = TypeVar("F", bound=Callable[..., object])
+
+# Errors from launching a subprocess: missing binary / permissions (OSError),
+# timeouts (SubprocessError), bad argv such as NUL bytes (ValueError) or
+# non-string args from a JSON payload (TypeError).
+SUBPROCESS_ERRORS = (OSError, subprocess.SubprocessError, ValueError, TypeError)
+# Errors from reading a text/JSON file: I/O (OSError), bad encoding or JSON or
+# a non-integer query param (ValueError; JSONDecodeError is a subclass).
+READ_ERRORS = (OSError, ValueError)
+
+
+def route(rule: str, **options: object) -> Callable[[F], F]:
+    """Typed wrapper for app.route (flask has no stubs in CI)."""
+    return cast(Callable[[F], F], app.route(rule, **options))
 
 
 def _launchd_running() -> bool:
@@ -41,21 +66,23 @@ def _launchd_running() -> bool:
             timeout=5,
         )
         return r.returncode == 0
-    except Exception:
+    except (OSError, subprocess.SubprocessError):  # no launchctl / timed out
         return False
 
 
-@app.route("/")
-def index():
+@route("/")
+def index() -> ViewResult:
     resp = send_from_directory(app.static_folder, "index.html")
-    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Cache-Control"] = (
+        "no-store, no-cache, must-revalidate, max-age=0"
+    )
     resp.headers["Pragma"] = "no-cache"
     return resp
 
 
-@app.route("/api/debug")
-def api_debug():
-    """Return workspace and paths so you can verify the server is reading the right place."""
+@route("/api/debug")
+def api_debug() -> ViewResult:
+    """Return workspace and paths, to verify the server reads the right place."""
     return jsonify({
         "workspace": str(WORKSPACE),
         "state_file": str(STATE_FILE),
@@ -65,23 +92,23 @@ def api_debug():
     })
 
 
-@app.route("/api/status")
-def api_status():
+@route("/api/status")
+def api_status() -> ViewResult:
     """Session state + launchd running or not."""
-    data = {"launchd_running": _launchd_running(), "session": None}
+    data: dict[str, object] = {"launchd_running": _launchd_running(), "session": None}
     if STATE_FILE.exists():
         try:
             with open(STATE_FILE) as f:
                 data["session"] = json.load(f)
-        except Exception as e:
+        except READ_ERRORS as e:
             data["session_error"] = str(e)
     else:
         data["session_error"] = f"State file not found: {STATE_FILE}"
     return jsonify(data)
 
 
-@app.route("/api/logs")
-def api_logs():
+@route("/api/logs")
+def api_logs() -> ViewResult:
     """Last N lines of runner.log (default 300)."""
     n = min(int(request.args.get("n", 300)), 2000)
     if not RUNNER_LOG.exists():
@@ -91,23 +118,23 @@ def api_logs():
             lines = f.readlines()
         tail = lines[-n:] if len(lines) > n else lines
         return jsonify({"lines": tail, "path": str(RUNNER_LOG)})
-    except Exception as e:
+    except READ_ERRORS as e:
         return jsonify({"error": str(e), "lines": []}), 500
 
 
-@app.route("/api/progress")
-def api_progress():
+@route("/api/progress")
+def api_progress() -> ViewResult:
     """PROGRESS.md content."""
     if not PROGRESS_PATH.exists():
         return jsonify({"content": "", "error": "PROGRESS.md not found"})
     try:
         return jsonify({"content": PROGRESS_PATH.read_text()})
-    except Exception as e:
+    except READ_ERRORS as e:
         return jsonify({"content": "", "error": str(e)}), 500
 
 
-@app.route("/api/journal")
-def api_journal():
+@route("/api/journal")
+def api_journal() -> ViewResult:
     """JOURNAL.md content (last N chars or full)."""
     if not JOURNAL_PATH.exists():
         return jsonify({"content": "", "error": "JOURNAL.md not found"})
@@ -118,12 +145,12 @@ def api_journal():
             n = int(max_chars)
             content = content[-n:] if len(content) > n else content
         return jsonify({"content": content})
-    except Exception as e:
+    except READ_ERRORS as e:
         return jsonify({"content": "", "error": str(e)}), 500
 
 
-@app.route("/api/start", methods=["POST"])
-def api_start():
+@route("/api/start", methods=["POST"])
+def api_start() -> ViewResult:
     """Start the builder (launchd + first cycle)."""
     payload = request.get_json(silent=True) or {}
     cycles = payload.get("cycles", 48)
@@ -147,12 +174,12 @@ def api_start():
         })
     except subprocess.TimeoutExpired:
         return jsonify({"ok": False, "error": "start.sh timed out"}), 500
-    except Exception as e:
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
-@app.route("/api/stop", methods=["POST"])
-def api_stop():
+@route("/api/stop", methods=["POST"])
+def api_stop() -> ViewResult:
     """Stop the builder (unload launchd, zero cycles)."""
     try:
         r = subprocess.run(
@@ -167,12 +194,12 @@ def api_stop():
             "stdout": r.stdout or "",
             "stderr": r.stderr or "",
         })
-    except Exception as e:
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
-@app.route("/api/run-now", methods=["POST"])
-def api_run_now():
+@route("/api/run-now", methods=["POST"])
+def api_run_now() -> ViewResult:
     """Run one cycle in the background (does not wait)."""
     try:
         subprocess.Popen(
@@ -183,7 +210,7 @@ def api_run_now():
             start_new_session=True,
         )
         return jsonify({"ok": True, "message": "Cycle started in background."})
-    except Exception as e:
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
@@ -200,12 +227,12 @@ def _discord_status() -> str:
             timeout=5,
         )
         return (r.stdout or "").strip() or "stopped"
-    except Exception:
+    except (OSError, subprocess.SubprocessError):  # no bash / timed out
         return "stopped"
 
 
-@app.route("/api/discord/status")
-def api_discord_status():
+@route("/api/discord/status")
+def api_discord_status() -> ViewResult:
     """Discord bridge: running, stopped, or not configured."""
     status = _discord_status()
     configured = (DISCORD_BRIDGE_DIR / ".env").exists()
@@ -216,8 +243,8 @@ def api_discord_status():
     })
 
 
-@app.route("/api/discord/start", methods=["POST"])
-def api_discord_start():
+@route("/api/discord/start", methods=["POST"])
+def api_discord_start() -> ViewResult:
     """Start the Discord bridge (bot.py)."""
     try:
         r = subprocess.run(
@@ -233,12 +260,12 @@ def api_discord_start():
             "stdout": r.stdout or "",
             "stderr": r.stderr or "",
         })
-    except Exception as e:
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
-@app.route("/api/discord/stop", methods=["POST"])
-def api_discord_stop():
+@route("/api/discord/stop", methods=["POST"])
+def api_discord_stop() -> ViewResult:
     """Stop the Discord bridge."""
     try:
         r = subprocess.run(
@@ -254,12 +281,12 @@ def api_discord_stop():
             "stdout": r.stdout or "",
             "stderr": r.stderr or "",
         })
-    except Exception as e:
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
-@app.route("/api/discord/logs")
-def api_discord_logs():
+@route("/api/discord/logs")
+def api_discord_logs() -> ViewResult:
     """Last N lines of discord-bridge.log (default 200)."""
     n = min(int(request.args.get("n", 200)), 2000)
     if not DISCORD_LOG.exists():
@@ -269,22 +296,22 @@ def api_discord_logs():
             lines = f.readlines()
         tail = lines[-n:] if len(lines) > n else lines
         return jsonify({"lines": tail, "path": str(DISCORD_LOG)})
-    except Exception as e:
+    except READ_ERRORS as e:
         return jsonify({"error": str(e), "lines": []}), 500
 
 
 # ── Kegbot ────────────────────────────────────────────────────────────────────
 
-@app.route("/api/kegbot/configured")
-def api_kegbot_configured():
+@route("/api/kegbot/configured")
+def api_kegbot_configured() -> ViewResult:
     """True if kegbot has .env or ANTHROPIC_API_KEY set."""
     env_file = KEGBOT_DIR / ".env"
     configured = env_file.exists() or bool(os.environ.get("ANTHROPIC_API_KEY"))
     return jsonify({"configured": configured})
 
 
-@app.route("/api/kegbot/run", methods=["POST"])
-def api_kegbot_run():
+@route("/api/kegbot/run", methods=["POST"])
+def api_kegbot_run() -> ViewResult:
     """Run a kegbot command. Body: { "command": "briefing"|"prs"|..., "args": [] }."""
     payload = request.get_json(silent=True) or {}
     command = (payload.get("command") or "").strip()
@@ -312,26 +339,44 @@ def api_kegbot_run():
             "returncode": r.returncode,
         })
     except subprocess.TimeoutExpired:
-        return jsonify({"ok": False, "error": f"Timed out after {timeout}s", "stdout": "", "stderr": ""}), 500
-    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "error": f"Timed out after {timeout}s",
+            "stdout": "",
+            "stderr": "",
+        }), 500
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e), "stdout": "", "stderr": ""}), 500
 
 
 # ── Matchamap tools ───────────────────────────────────────────────────────────
 
-@app.route("/api/matchamap/quality-report", methods=["POST"])
-def api_matchamap_quality_report():
-    """Run quality_report.py on GeoJSON file(s). Body: { "paths": [] } or default *.geojson in matchamap-tools."""
+@route("/api/matchamap/quality-report", methods=["POST"])
+def api_matchamap_quality_report() -> ViewResult:
+    """Run quality_report.py on GeoJSON file(s).
+
+    Body: { "paths": [] }, or default *.geojson in matchamap-tools.
+    """
     payload = request.get_json(silent=True) or {}
     paths = payload.get("paths") or []
     if not paths:
         geojson_files = sorted(MATCHAMAP_DIR.glob("*.geojson"))
         paths = [str(f) for f in geojson_files]
     if not paths:
-        return jsonify({"ok": True, "stdout": "No .geojson files in matchamap-tools.", "stderr": "", "returncode": 0})
+        return jsonify({
+            "ok": True,
+            "stdout": "No .geojson files in matchamap-tools.",
+            "stderr": "",
+            "returncode": 0,
+        })
     script = MATCHAMAP_DIR / "quality_report.py"
     if not script.exists():
-        return jsonify({"ok": False, "error": "quality_report.py not found", "stdout": "", "stderr": ""}), 500
+        return jsonify({
+            "ok": False,
+            "error": "quality_report.py not found",
+            "stdout": "",
+            "stderr": "",
+        }), 500
     try:
         r = subprocess.run(
             [os.environ.get("python3", "python3"), str(script)] + paths,
@@ -346,21 +391,31 @@ def api_matchamap_quality_report():
             "stderr": r.stderr or "",
             "returncode": r.returncode,
         })
-    except Exception as e:
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e), "stdout": "", "stderr": ""}), 500
 
 
-@app.route("/api/matchamap/batch-export", methods=["POST"])
-def api_matchamap_batch_export():
+@route("/api/matchamap/batch-export", methods=["POST"])
+def api_matchamap_batch_export() -> ViewResult:
     """Run batch_export.py. Body: { "config": "cities.json" } optional."""
     payload = request.get_json(silent=True) or {}
     config = payload.get("config") or "cities.json"
     script = MATCHAMAP_DIR / "batch_export.py"
     config_path = MATCHAMAP_DIR / config
     if not script.exists():
-        return jsonify({"ok": False, "error": "batch_export.py not found", "stdout": "", "stderr": ""}), 500
+        return jsonify({
+            "ok": False,
+            "error": "batch_export.py not found",
+            "stdout": "",
+            "stderr": "",
+        }), 500
     if not config_path.exists():
-        return jsonify({"ok": False, "error": f"Config not found: {config}", "stdout": "", "stderr": ""}), 400
+        return jsonify({
+            "ok": False,
+            "error": f"Config not found: {config}",
+            "stdout": "",
+            "stderr": "",
+        }), 400
     try:
         r = subprocess.run(
             [os.environ.get("python3", "python3"), str(script), str(config_path)],
@@ -376,8 +431,13 @@ def api_matchamap_batch_export():
             "returncode": r.returncode,
         })
     except subprocess.TimeoutExpired:
-        return jsonify({"ok": False, "error": "Timed out after 300s", "stdout": "", "stderr": ""}), 500
-    except Exception as e:
+        return jsonify({
+            "ok": False,
+            "error": "Timed out after 300s",
+            "stdout": "",
+            "stderr": "",
+        }), 500
+    except SUBPROCESS_ERRORS as e:
         return jsonify({"ok": False, "error": str(e), "stdout": "", "stderr": ""}), 500
 
 

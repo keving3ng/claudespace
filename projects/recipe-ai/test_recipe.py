@@ -6,7 +6,7 @@ import pytest
 
 import recipe
 
-ENTRIES: list[dict[str, object]] = [
+ENTRIES: list[recipe.HistoryEntry] = [
     {"recipe": "Miso Soup"},
     {"recipe": "Pasta"},
     {"recipe": "miso soup"},
