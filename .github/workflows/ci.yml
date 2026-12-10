@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install tools
-        run: pip install ruff mypy pytest
+        run: pip install ruff mypy pytest hypothesis
       - name: ruff + mypy + shellcheck (prints fix guidance on failure)
         run: scripts/lint.sh
       - name: Tests
