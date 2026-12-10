@@ -11,6 +11,9 @@ PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 
 mkdir -p "$LOG_DIR"
 
+# Local, git-ignored agent files: create from templates on a fresh checkout.
+"$WORKSPACE/scripts/ensure_local_files.sh" "$WORKSPACE"
+
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_DIR/runner.log"; }
 
 # --- Prune log files for cycles that never completed (no journal entry) ---
