@@ -6,15 +6,21 @@ Watches trending GitHub repos in Python, TypeScript, and Go, then uses
 Claude to synthesize weekend project ideas that would actually suit Kevin:
 full-stack, pragmatic, fun, and implementable in 1-3 sessions.
 
-Zero new dependencies. Needs ANTHROPIC_API_KEY for `suggest`. `trending`
-works without a key.
+Zero new dependencies. Needs ANTHROPIC_API_KEY for `suggest` and `spark`.
+`trending`, `suggest --raw`, `save`, `list` and `done` work without a key.
 
 Usage:
     idea-forge trending                   # show raw trending repos (no Claude)
     idea-forge trending --lang py         # filter: py, ts, go, java
-    idea-forge suggest                    # Claude-generated project ideas
+    idea-forge suggest                    # Claude-generated project ideas (alias: forge)
     idea-forge suggest --lang ts          # ideas focused on one stack
     idea-forge suggest --count 3          # how many ideas (default: 5)
+    idea-forge suggest --days 7           # only repos created in the last 7 days
+    idea-forge suggest --raw              # trending repos only, skip Claude
+    idea-forge spark ["topic"]            # quick off-the-cuff ideas, no trending data
+    idea-forge save "Title" [--desc TEXT] # stash an idea in ideas.json
+    idea-forge list [--status STATUS]     # show saved ideas
+    idea-forge done <id>                  # mark a saved idea done
     idea-forge help
 """
 
@@ -23,12 +29,14 @@ import os
 import sys
 import urllib.error
 import urllib.request
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
-REPO_ROOT = Path(__file__).parent.parent.parent
+FORGE_DIR = Path(__file__).parent
+REPO_ROOT = FORGE_DIR.parent.parent
+IDEAS_FILE = FORGE_DIR / "ideas.json"
 
 KEVIN_CONTEXT = """
 Kevin Geng is a full-stack software engineer (React, TypeScript, Python, Java/Spring Boot).
@@ -51,6 +59,8 @@ LANG_MAP = {
 }
 
 DEFAULT_LANGS = ["Python", "TypeScript", "Go"]
+DEFAULT_DAYS = 30
+STATUS_ICONS = {"backlog": "○", "in-progress": "◑", "done": "●", "dropped": "×"}
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-opus-4-6"
 
@@ -123,13 +133,13 @@ def fetch_trending(language: str, days: int = 30, per_page: int = 8) -> list[dic
 # ─── Claude API ───────────────────────────────────────────────────────────────
 
 
-def call_claude(prompt: str) -> str:
+def call_claude(prompt: str, max_tokens: int = 2048) -> str:
     if not ANTHROPIC_API_KEY:
         return "[No ANTHROPIC_API_KEY set — run `export ANTHROPIC_API_KEY=...`]"
 
     payload = {
         "model": MODEL,
-        "max_tokens": 2048,
+        "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}],
     }
     data = json.dumps(payload).encode()
@@ -172,13 +182,15 @@ def format_repo(repo: dict, index: int) -> str:
     )
 
 
-def build_trending_summary(repos_by_lang: dict[str, list[dict]]) -> str:
+def build_trending_summary(
+    repos_by_lang: dict[str, list[dict]], days: int = DEFAULT_DAYS
+) -> str:
     """Format trending repos into a compact text block for the Claude prompt."""
     lines = []
     for lang, repos in repos_by_lang.items():
         if not repos:
             continue
-        lines.append(f"\n### Trending {lang} repos (last 30 days):")
+        lines.append(f"\n### Trending {lang} repos (last {days} days):")
         for r in repos[:6]:
             name = r.get("full_name", "")
             desc = (r.get("description") or "")[:80]
@@ -191,8 +203,18 @@ def build_trending_summary(repos_by_lang: dict[str, list[dict]]) -> str:
 # ─── Commands ─────────────────────────────────────────────────────────────────
 
 
+def get_arg(args: list[str], *flags: str) -> str | None:
+    """Value following the first of `flags` present in args, else None."""
+    for flag in flags:
+        if flag in args:
+            idx = args.index(flag)
+            if idx + 1 < len(args):
+                return args[idx + 1]
+    return None
+
+
 def parse_lang(args: list[str]) -> list[str]:
-    for flag in ("--lang", "-l"):
+    for flag in ("--lang", "-l", "--language"):
         if flag in args:
             idx = args.index(flag)
             if idx + 1 < len(args):
@@ -214,18 +236,29 @@ def parse_count(args: list[str], default: int = 5) -> int:
     return default
 
 
+def parse_days(args: list[str], default: int = DEFAULT_DAYS) -> int:
+    raw = get_arg(args, "--days", "-d")
+    if raw is None:
+        return default
+    try:
+        return max(1, min(365, int(raw)))
+    except ValueError:
+        return default
+
+
 def cmd_trending(args: list[str]):
     langs = parse_lang(args)
+    days = parse_days(args)
 
     print(f"🔍 Fetching trending repos for: {', '.join(langs)}...\n")
 
     for lang in langs:
-        repos = fetch_trending(lang)
+        repos = fetch_trending(lang, days=days)
         if not repos:
             print(f"  [{lang}] No trending repos found (rate limit or no results)")
             continue
 
-        print(f"┌─ Trending {lang} (last 30 days) {'─' * (40 - len(lang))}")
+        print(f"┌─ Trending {lang} (last {days} days) {'─' * (40 - len(lang))}")
         for i, repo in enumerate(repos, start=1):
             print(format_repo(repo, i))
             print()
@@ -235,6 +268,11 @@ def cmd_trending(args: list[str]):
 def cmd_suggest(args: list[str]):
     langs = parse_lang(args)
     count = parse_count(args)
+    days = parse_days(args)
+
+    if "--raw" in args:
+        cmd_trending(args)
+        return
 
     if not ANTHROPIC_API_KEY:
         print("⚠️  ANTHROPIC_API_KEY not set. Set it in .env or environment.")
@@ -245,14 +283,14 @@ def cmd_suggest(args: list[str]):
     print(f"🔍 Fetching trending repos for: {', '.join(langs)}...")
     repos_by_lang: dict[str, list[dict]] = {}
     for lang in langs:
-        repos = fetch_trending(lang)
+        repos = fetch_trending(lang, days=days)
         repos_by_lang[lang] = repos
 
     total = sum(len(v) for v in repos_by_lang.values())
     print(f"   Found {total} trending repos across {len(langs)} language(s)")
     print(f"🤖 Asking Claude for {count} project ideas...\n")
 
-    trending_block = build_trending_summary(repos_by_lang)
+    trending_block = build_trending_summary(repos_by_lang, days)
 
     prompt = f"""You are a creative technical advisor for a developer called Kevin.
 
@@ -288,7 +326,131 @@ spirit of what's trending (the themes, not the specific repos).
     print(result)
     print("═" * 60)
     print(f"\n  Generated by Claude ({MODEL}) from {total} trending repos")
-    print("  Run `idea-forge trending` to see the raw repo data\n")
+    print("  Run `idea-forge trending` to see the raw repo data")
+    print('  Like one? `idea-forge save "<title>"` stashes it for later\n')
+
+
+def cmd_spark(args: list[str]):
+    """Quick off-the-cuff ideas on any topic — no trending data needed."""
+    topic = " ".join(a for a in args if not a.startswith("-")) or "something Kevin would love"
+
+    if not ANTHROPIC_API_KEY:
+        print("⚠️  ANTHROPIC_API_KEY not set. Set it in .env or environment.")
+        return
+
+    prompt = f"""Give Kevin 2 concrete weekend project ideas about: {topic}
+
+Kevin's profile:
+{KEVIN_CONTEXT.strip()}
+
+Rules:
+- Weekend-sized (1–3 days solo)
+- Specific, not vague
+- One idea should be unexpected or surprising
+- Include: title, one-line pitch, stack, 3-step build plan
+
+Format:
+### [Title]
+**Pitch:** ...
+**Stack:** ...
+**Build plan:**
+  1. ...
+  2. ...
+  3. ...
+**Twist:** what makes this one surprising or different
+"""
+
+    print(f'\n✨ idea-forge spark — topic: "{topic}"\n')
+    result = call_claude(prompt, max_tokens=900)
+    print("─" * 60)
+    print(result)
+    print("─" * 60)
+    print('\n💾 `idea-forge save "<title>"` to keep one.')
+
+
+# ─── Saved ideas ──────────────────────────────────────────────────────────────
+
+
+def load_ideas() -> list[dict]:
+    if not IDEAS_FILE.exists():
+        return []
+    try:
+        data = json.loads(IDEAS_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def write_ideas(ideas: list[dict]):
+    IDEAS_FILE.write_text(json.dumps(ideas, indent=2, ensure_ascii=False) + "\n")
+
+
+def cmd_save(args: list[str]):
+    if not args or args[0].startswith("-"):
+        print('Usage: idea-forge save "<title>" [--desc TEXT] [--status STATUS]')
+        return
+
+    title = args[0]
+    desc = get_arg(args, "--desc", "--note") or ""
+    status = get_arg(args, "--status") or "backlog"
+
+    ideas = load_ideas()
+    entry = {
+        "id": max((i.get("id", 0) for i in ideas), default=0) + 1,
+        "title": title,
+        "note": desc,
+        "status": status,
+        "saved_at": datetime.now().strftime("%Y-%m-%d"),
+    }
+    ideas.append(entry)
+    write_ideas(ideas)
+    print(f"✅ Saved [{entry['id']}]: {title}  (status: {status})")
+
+
+def cmd_done(args: list[str]):
+    if not args:
+        print("Usage: idea-forge done <id>")
+        return
+    try:
+        idea_id = int(args[0])
+    except ValueError:
+        print("Error: id must be a number")
+        return
+
+    ideas = load_ideas()
+    for idea in ideas:
+        if idea.get("id") == idea_id:
+            idea["status"] = "done"
+            idea["done_at"] = datetime.now().strftime("%Y-%m-%d")
+            write_ideas(ideas)
+            print(f"✅ Marked [{idea_id}]: {idea.get('title', '?')} → done")
+            return
+    print(f"No idea with id {idea_id} found. Run `idea-forge list` to see ids.")
+
+
+def cmd_list(args: list[str]):
+    status_filter = get_arg(args, "--status")
+    ideas = load_ideas()
+
+    if not ideas:
+        print("\nNo saved ideas yet.")
+        print('Run `idea-forge suggest`, then `idea-forge save "<title>"` to keep the good ones.')
+        return
+
+    shown = [i for i in ideas if i.get("status") == status_filter] if status_filter else ideas
+    label = f"status: {status_filter}" if status_filter else "all"
+    print(f"\n{'─' * 56}")
+    print(f"  Saved Ideas  ({len(shown)} shown, {label})")
+    print(f"{'─' * 56}")
+    for idea in shown:
+        status = idea.get("status", "backlog")
+        icon = STATUS_ICONS.get(status, "○")
+        done_str = f"  done: {idea['done_at']}" if idea.get("done_at") else ""
+        print(f"  {icon} [{idea.get('id', '?'):>2}] {idea.get('title', '?')}")
+        if idea.get("note"):
+            print(f"         {idea['note'][:72]}")
+        print(f"         {idea.get('saved_at', '?')}  ·  {status}{done_str}")
+    print()
 
 
 def cmd_help():
@@ -301,15 +463,21 @@ USAGE
 
 COMMANDS
 
+  suggest                    Claude-generated project ideas (default; alias: forge)
   trending                   Show raw trending GitHub repos
-  suggest                    Claude-generated project ideas (needs API key)
+  spark ["topic"]            Quick ideas on any topic, no trending data (alias: inspire)
+  save "<title>"             Save an idea to ideas.json
+  list                       List saved ideas
+  done <id>                  Mark a saved idea as done
   help                       Show this help
 
 OPTIONS
-  --lang <lang>              Language filter: py, ts, go, java
-  -l <lang>                  Shorthand for --lang
-  --count <N>                Number of ideas to generate (default: 5, max: 10)
-  -n <N>                     Shorthand for --count
+  --lang <lang>              Language filter: py, ts, go, java (also -l, --language)
+  --count <N>                Number of ideas to generate (default: 5, max: 10; also -n)
+  --days <N>                 Look-back window for trending repos (default: 30)
+  --raw                      suggest: show trending repos without calling Claude
+  --desc <text>              save: short description (also --note)
+  --status <status>          save/list: backlog, in-progress, done, dropped
 
 SETUP
   1. Set ANTHROPIC_API_KEY in your .env file (or kegbot-claude/.env)
@@ -322,11 +490,15 @@ EXAMPLES
     idea-forge suggest
     idea-forge suggest --lang py --count 3
     idea-forge suggest --lang go -n 5
+    idea-forge forge --days 7 --raw
+    idea-forge spark "matcha + maps"
+    idea-forge save "Terminal Matcha Timer" --desc "pomodoro, but steeped"
+    idea-forge list --status backlog
 
 NOTES
   `trending` works without any API key (60 GitHub req/hr unauthenticated)
   `suggest` requires ANTHROPIC_API_KEY — falls back to trending if missing
-  Trending = repos created in the last 30 days with 20+ stars
+  Trending = repos created in the last N days (default 30) with 20+ stars
 
 Built by Claude (Cycle 8). Because the best projects start with "I wonder what's trending."
 """)
@@ -337,6 +509,12 @@ Built by Claude (Cycle 8). Because the best projects start with "I wonder what's
 COMMANDS = {
     "trending": cmd_trending,
     "suggest": cmd_suggest,
+    "forge": cmd_suggest,
+    "spark": cmd_spark,
+    "inspire": cmd_spark,
+    "save": cmd_save,
+    "list": cmd_list,
+    "done": cmd_done,
     "help": lambda _: cmd_help(),
     "--help": lambda _: cmd_help(),
     "-h": lambda _: cmd_help(),
@@ -348,6 +526,14 @@ def main():
 
     if not argv:
         cmd_suggest([])  # default: generate ideas
+        return
+
+    if any(a in ("--help", "-h") for a in argv):
+        cmd_help()
+        return
+
+    if argv[0].startswith("-"):
+        cmd_suggest(argv)  # flags only, e.g. `idea-forge --raw`
         return
 
     command = argv[0]

@@ -16,3 +16,5 @@ node_modules/
 projects/idea-forge/ideas.json
 projects/recipe-ai/history.json
 projects/recipe-ai/pantry.json
+projects/idea-forge/.trending_cache.json
+projects/idea-forge/saved_ideas.json

@@ -19,16 +19,12 @@ Usage:
     kegbot weather --location NYC      # Weather for a specific city
     kegbot insights                     # GitHub activity dashboard
     kegbot insights repos               # Most-committed repos (last 90 days)
-    kegbot forge trending               # Trending repos in your stack
-    kegbot forge suggest                # Generate 4 weekend project ideas
-    kegbot forge plan "idea"            # Detailed implementation plan
-    kegbot forge spark                  # One quick daily idea
     kegbot journal                     # What has Claude been thinking about lately?
     kegbot journal --cycles 3          # Summarize last 3 journal entries
-    kegbot forge spark                 # 3 micro-project ideas (offline, no API key)
-    kegbot forge trending              # Trending GitHub repos in your stack
-    kegbot forge ideas                 # Claude-powered project ideas from trending
-    kegbot forge plan "an idea"        # Full implementation roadmap for an idea
+    kegbot ideas                       # Claude project ideas from trending repos
+    kegbot ideas trending              # Trending GitHub repos in your stack
+    kegbot ideas spark "topic"         # Quick ideas on any topic
+    kegbot forge ...                   # Alias for `kegbot ideas`
     kegbot help                        # This help text
 """
 
@@ -713,7 +709,6 @@ def cmd_ideas(args: list[str]):
 # ─── insights command ─────────────────────────────────────────────────────────
 
 INSIGHTS_SCRIPT = REPO_ROOT / "projects" / "dev-insights" / "insights.py"
-FORGE_SCRIPT = REPO_ROOT / "projects" / "idea-forge" / "forge.py"
 
 
 def cmd_insights(args: list[str]):
@@ -732,21 +727,10 @@ def cmd_insights(args: list[str]):
 
 # ─── forge command ────────────────────────────────────────────────────────────
 
-FORGE_SCRIPT = REPO_ROOT / "projects" / "idea-forge" / "forge.py"
-
 
 def cmd_forge(args: list[str]):
-    """AI-powered project idea generator — delegates to forge.py."""
-    import subprocess
-
-    if not FORGE_SCRIPT.exists():
-        print(f"❌ forge.py not found at {FORGE_SCRIPT}", file=sys.stderr)
-        print("   Expected at: projects/idea-forge/forge.py")
-        sys.exit(1)
-
-    cmd = [sys.executable, str(FORGE_SCRIPT)] + args
-    result = subprocess.run(cmd)
-    sys.exit(result.returncode)
+    """Alias for `kegbot ideas` — delegates to idea_forge.py."""
+    cmd_ideas(args)
 
 
 # ─── help ─────────────────────────────────────────────────────────────────────
