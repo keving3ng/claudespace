@@ -19,6 +19,6 @@ jobs:
         run: scripts/lint.sh
       - name: Tests
         run: |
-          if compgen -G "projects/*/test_*.py" > /dev/null; then
-            python -m pytest projects
+          if compgen -G "projects/*/test_*.py" > /dev/null || compgen -G "scripts/test_*.py" > /dev/null; then
+            python -m pytest projects scripts
           fi

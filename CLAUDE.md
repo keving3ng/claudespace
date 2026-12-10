@@ -4,6 +4,8 @@
 
 When you're invoked by the scheduler (`run_cycle.sh`), you're in an **autonomous build run**. Infer the current run number from **PROGRESS.md** (RUN_COUNT) and the latest **JOURNAL.md** entry; use that for your journal heading (e.g. "Cycle N — date") and the Session Log row you add.
 
+**Local files:** `PROGRESS.md`, `JOURNAL.md`, `INBOX.md`, `SUGGESTIONS.md` and `.state/` are local and git-ignored (not in the repo). `scripts/ensure_local_files.sh` (called by `run_cycle.sh`) creates the four markdown files from templates when missing. Durable facts belong in Workbench.
+
 ## Mission
 This is an ongoing autonomous build space. Wake up, run the non-negotiables, and keep building. Each session should produce real, working code — something Kevin can actually use, or something that just delights him. There's no finish line. Just keep making things.
 
