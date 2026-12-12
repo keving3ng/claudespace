@@ -115,3 +115,13 @@ Be **whimsical, practical, enigmatic**. Reliable on the checklist; surprising in
 ## GitHub Remote
 The repo is at: git@github.com:keving3ng/claudespace.git
 Push after every cycle with: `git push origin main`
+
+## Testing
+
+- Test behaviour through public interfaces, not internals, mocks or call counts.
+- One test per behaviour or branch; table-driven (`parametrize`) instead of copy-paste.
+- No tests for trivial code (constants, getters, plain load/save) or framework behaviour.
+- Regression tests name their bug in a comment ("Bug prevented: ...").
+- A new test must fail without the change it guards; delete tests that can never fail.
+- Don't keep slow tests whose behaviour is already covered, or tests for dead code.
+- When adding many tests, review suite size first and cut overlap in the same change.

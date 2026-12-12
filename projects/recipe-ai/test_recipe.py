@@ -12,7 +12,6 @@ ENTRIES: list[recipe.HistoryEntry] = [
     {"recipe": "miso soup"},
 ]
 LATEST_MISO_INDEX = 2
-STAR_COUNT = 5
 
 
 @pytest.fixture
@@ -39,13 +38,3 @@ def test_pantry_missing_or_corrupt_file_is_empty(isolated_files: Path) -> None:
     assert recipe.load_pantry() == []
     (isolated_files / "pantry.json").write_text("{not json")
     assert recipe.load_pantry() == []
-
-
-def test_history_round_trip(isolated_files: Path) -> None:
-    recipe.save_history([{"recipe": "Pasta"}])
-    assert recipe.load_history() == [{"recipe": "Pasta"}]
-
-
-def test_star_labels_cover_zero_to_five() -> None:
-    assert len(recipe.STARS) == STAR_COUNT + 1
-    assert recipe.STARS[STAR_COUNT] == "★" * STAR_COUNT
